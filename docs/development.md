@@ -4,6 +4,8 @@
 
 ## 已完成
 
+- 拆分 [app 組裝入口](../src/app.rs)，保留 `serve`、`router`、`migrate`、`bootstrap_admin` 與公開錯誤型別。各檔責任見[規格第 2 節](spec.md#2-程式邊界)。
+
 - 總審查 P1-02、P2-02 已補上十個業務讀取的分段計時與錯誤分類，以及密碼工作並行量。排查方式見 [README](../README.md#用請求識別碼排查延遲)。
 
 - 階段 5 已實作六個管理寫入端點。包含角色建立、修改、刪除、權限完整替換、使用者角色完整替換及帳號啟停。操作範例見 [README](../README.md#授予與撤回讀取權限)。
@@ -30,6 +32,8 @@
 
 ## 決策
 
+- 新業務路由加入 `app/router.rs` 的 `business` 群組，在套用中介層前完成合併及 405 設定。快取策略由群組指定，追蹤層在逾時轉成回應後寫入標頭，無須另列路徑。共用期限放在 `request.rs`。
+
 - 在 SQLx 讀取回傳業務錯誤前，以固定分類記錄失敗。保留原始錯誤給呼叫端轉換，不將驅動程式訊息寫入日誌。分頁以整筆唯讀交易計時。SQLSTATE 57014 使用 `query_canceled`，涵蓋逾時和外部取消。若外層直接取消 future，未完成的讀取不會產生結束事件。
 
 - 六個管理寫入端點在路由先驗權，交易內共用 READ COMMITTED 和內建 Admin 列鎖，每次重試都重新確認帳號啟用、Admin 身分及對應權限。這會讓不同目標的管理寫入互相等待，壓測時需觀察鎖等待。
@@ -53,6 +57,11 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+
+- 2026-12-29　**架構審查通過**。依規格第 2、5、6、7 節對照拆分前後的 `serve`、`build_router`、`trace_request` 和 `serve_with_pool`。16 個業務端點沿用原 adapter 和驗權順序，auth、users、roles 的 Handler 改從 request 取得期限。資料擁有權、交易、錯誤映射及關閉順序維持不變。已移除重複的快取路徑清單，未發現阻礙交付的問題。
+
+- 2026-12-29　透過 `nix develop --offline` 使用 Cargo 與 PostgreSQL 17.12。拆分前以 `TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58639/latch_test cargo test --locked --offline --test readiness` 確認新增的快取斷言與原有行為一致，3 項通過。
+- 2026-12-29　開始拆分 app 組裝層，保留公開入口、授權順序與關閉流程，補測快取規則。
 
 - 2026-12-29　**架構審查通過**。依規格第 2、5.2、7 節追蹤 `trace_request`、`CurrentUser`、`authorize`、`PgPermissions` 及各業務讀取。共用 `observe_read` 僅在資料庫層取得單一連線，users、roles 各自維持 REPEATABLE READ 唯讀交易。原有欄位、寫入責任、重試及 HTTP 錯誤映射不變。`PasswordHasher::run` 由 blocking 工作持有許可，取消請求後仍受上限約束。密碼日誌以實際 server 核對，整合測試的局部 subscriber 僅涵蓋請求任務。
 
@@ -103,6 +112,9 @@
 2. 在部署環境用 release 版本及實際 HTTPS 代理重測登入、讀取、管理混合負載。以固定到達率比較基準與五倍流量，收集 CPU、記憶體、雜湊名額、連線池和 Admin 鎖等待。依實測調整 HASH_CONCURRENCY 與限流，保留 Argon2id 強度。
 
 ## 驗證結果
+
+- 2026-12-29　app 拆分後，`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58639/latch_test cargo test --all-targets --locked --offline` 通過 37 個單元及 40 個整合測試。`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo test --doc`（1 例）、`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items` 全過。
+- 在獨立 `latch_smoke_test` 執行 `target/debug/server --migrate`，以 `APP_ENV=production` 啟動 `target/debug/server` 並直連 loopback。`GET /ready` 回 200，未登入的 `GET /users` 回 401。向 `POST /auth/register` 宣告 100 bytes 只送 1 byte，10 秒後回 503 `request_timeout`，401 和 503 都有 no-store 和請求 ID。SIGTERM 正常退出，已用 `pg_ctl -D /tmp/latch-app.8eZm9aMJ/data stop -m fast` 關閉測試叢集。未涵蓋部署代理。
 
 - 2026-12-29　P1-02、P2-02 通過。`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58629/latch_test cargo test --all-targets --locked` 通過 37 個單元和 40 個整合測試。連線池耗盡及 statement_timeout 各回 503，日誌分別為 `pool_timeout` 和 `query_canceled`，解除後各回 200。已用 `pg_ctl -D "$D/data" stop -m fast` 關閉臨時 PostgreSQL 17.12。
 - `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo test --doc`（1 例）、`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items` 全過。另跑 `cargo clippy --all-targets --all-features -- -W clippy::pedantic`，修正新文件的 SQLx 標記，仍有既有時間轉型及測試長度等提示。未驗證正式代理或五倍流量。

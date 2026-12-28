@@ -26,9 +26,11 @@ use super::{
     policy, service,
 };
 use crate::{
-    app::RequestDeadline,
     error::HttpError,
-    request::{TRANSACTION_RESPONSE_MARGIN, check_origin, has_json_content_type, json_error},
+    request::{
+        RequestDeadline, TRANSACTION_RESPONSE_MARGIN, check_origin, has_json_content_type,
+        json_error,
+    },
 };
 
 /// The route for creating a new user account.

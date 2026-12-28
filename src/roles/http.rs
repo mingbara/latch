@@ -19,12 +19,11 @@ use super::{
     service::{self, RoleManagement},
 };
 use crate::{
-    app::RequestDeadline,
     error::HttpError,
     extractors::CurrentUser,
     pagination::{PageResponse, PaginationQuery},
     query::PageWindow,
-    request::{TRANSACTION_RESPONSE_MARGIN, json_error},
+    request::{RequestDeadline, TRANSACTION_RESPONSE_MARGIN, json_error},
 };
 
 /// Return one validated page after the route has checked roles.read.

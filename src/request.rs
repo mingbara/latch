@@ -1,6 +1,9 @@
-//! Shared HTTP request validation for browser mutations.
+//! Shared HTTP request deadlines and validation for browser mutations.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     body::{HttpBody, to_bytes},
@@ -11,6 +14,13 @@ use axum::{
 };
 
 use crate::error::HttpError;
+
+/// Shared deadline for a handler and any deadline-aware work it starts.
+#[derive(Clone, Copy)]
+pub(crate) struct RequestDeadline(
+    /// Monotonic instant when the request budget expires.
+    pub(crate) Instant,
+);
 
 /// Time reserved for responding after a deadline-aware transaction finishes.
 pub(crate) const TRANSACTION_RESPONSE_MARGIN: Duration = Duration::from_millis(100);

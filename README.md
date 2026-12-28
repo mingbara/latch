@@ -16,6 +16,8 @@ cargo doc --no-deps --document-private-items --open
 
 | 想了解的問題 | Rustdoc 閱讀順序 |
 |---|---|
+| 伺服器如何接收第一個請求？ | 從 [app::serve](src/app.rs) 看依賴組裝，再看 [路由與權限](src/app/router.rs) 和 [啟動與關閉](src/app/server.rs) |
+| 請求逾時和快取標頭在哪裡處理？ | [請求中介層](src/app/middleware.rs) 設定期限與回應標頭，Handler 透過 [RequestDeadline](src/request.rs) 取得同一個期限 |
 | 請求如何變成合法的註冊資料？ | `auth::http::register` → `RegistrationRequest` → `Registration::new` → `auth::policy` |
 | 誰負責雜湊密碼和寫入帳號？ | `auth::service::register` → `PasswordHasher::hash` → `RegistrationStore` |
 | 帳號和角色如何一起提交？ | `PgRegistration::register_once` → `users::postgres::insert` → `roles::postgres::assign_default_role` |

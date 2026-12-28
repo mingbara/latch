@@ -1,8 +1,11 @@
-//! HTTP checks for PostgreSQL readiness and sanitized error responses.
+//! HTTP checks for PostgreSQL readiness, sanitized errors, and cache policy.
 
 use axum::{
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header::ALLOW},
+    http::{
+        Method, Request, StatusCode,
+        header::{ALLOW, CACHE_CONTROL},
+    },
 };
 use latch::app::router;
 use sqlx::{
@@ -25,6 +28,7 @@ async fn closed_pool_returns_a_sanitized_503_with_a_new_request_id()
         )
         .await?;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!response.headers().contains_key(CACHE_CONTROL));
     let request_id = Uuid::parse_str(response.headers()["x-request-id"].to_str()?)?;
     assert_eq!(request_id.get_version_num(), 4);
     let body = to_bytes(response.into_body(), 1024).await?;
@@ -65,6 +69,7 @@ async fn postgres_readiness_recovers_after_pool_exhaustion()
         .await?;
     pool.close().await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key(CACHE_CONTROL));
     Uuid::parse_str(response.headers()["x-request-id"].to_str()?)?;
     let body = to_bytes(response.into_body(), 1024).await?;
     assert_eq!(
@@ -75,24 +80,60 @@ async fn postgres_readiness_recovers_after_pool_exhaustion()
 }
 
 #[tokio::test]
-async fn router_errors_have_json_codes_and_request_ids() -> Result<(), Box<dyn std::error::Error>> {
+async fn router_errors_have_json_codes_request_ids_and_route_cache_policy()
+-> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/latch_test")?;
     pool.close().await;
     let app = router(pool, "https://app.example.test");
     let mut previous_id = None;
-    for (path, status, code) in [
-        ("/missing", StatusCode::NOT_FOUND, "not_found"),
+    for (method, path, status, code, cache_control) in [
         (
+            Method::POST,
+            "/missing",
+            StatusCode::NOT_FOUND,
+            "not_found",
+            None,
+        ),
+        (
+            Method::POST,
             "/ready",
             StatusCode::METHOD_NOT_ALLOWED,
             "method_not_allowed",
+            None,
+        ),
+        (
+            Method::POST,
+            "/users",
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            Some("no-store"),
+        ),
+        (
+            Method::GET,
+            "/users",
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            Some("no-store"),
         ),
     ] {
         let response = app
             .clone()
-            .oneshot(Request::post(path).body(Body::empty())?)
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())?,
+            )
             .await?;
-        assert_eq!(response.status(), status);
+        assert_eq!(response.status(), status, "{path}");
+        assert_eq!(
+            response
+                .headers()
+                .get(CACHE_CONTROL)
+                .map(|value| value.as_bytes()),
+            cache_control.map(str::as_bytes),
+            "{path}",
+        );
         if status == StatusCode::METHOD_NOT_ALLOWED {
             assert_eq!(response.headers()[ALLOW], "GET,HEAD");
         }

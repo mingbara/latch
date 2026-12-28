@@ -18,12 +18,11 @@ use super::{
     service::UserStatusStore,
 };
 use crate::{
-    app::RequestDeadline,
     error::HttpError,
     extractors::CurrentUser,
     pagination::{PageResponse, PaginationQuery},
     query::PageWindow,
-    request::{TRANSACTION_RESPONSE_MARGIN, json_error},
+    request::{RequestDeadline, TRANSACTION_RESPONSE_MARGIN, json_error},
     roles::assignment_service::UserRoleStore,
 };
 

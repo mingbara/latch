@@ -5,7 +5,7 @@
 //! The server reads [`config::Config::from_env`] and passes the validated settings
 //! to [`app::serve`]. Development startup calls [`database::initialize`]. Production
 //! startup calls [`database::verify`] after a separate `server --migrate` run.
-//! Use [`app::router`] to exercise the HTTP routes with an existing pool.
+//! Use [`app::router()`] to exercise the HTTP routes with an existing pool.
 //!
 //! # Following a registration
 //!

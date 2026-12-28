@@ -69,7 +69,11 @@ flowchart TD
 | src/roles/policy.rs | 只依賴型別化資料，決定能否委派、是否保留 Admin。初期用純函式，出現多套可替換規則才採 Strategy |
 | src/roles/postgres.rs | PostgreSQL adapter。封裝 SQLx、私有查詢列（Row）、列映射、鎖、交易與資料庫錯誤轉換 |
 | src/error.rs | 共用 HttpError，統一 HTTP 狀態碼、穩定錯誤代碼與安全的 JSON 訊息 |
-| src/app.rs、state.rs、config.rs | 組裝依賴、管理狀態、解析設定。禁止把整個 AppState 傳進核心 |
+| src/config.rs、src/app.rs | 解析設定、公開啟動與組裝入口。只向各用例注入所需能力，禁止把整個 AppState 傳進核心 |
+| src/app/database.rs、server.rs、maintenance.rs | 管理連線池與 migration 入口、伺服器啟停及背景清理。Schema 初始化與驗證實作留在 src/database.rs |
+| src/app/router.rs、middleware.rs、health.rs | 組裝路由與具體 adapter、套用授權與請求追蹤、執行就緒探測。業務路由整組套用 `Cache-Control: no-store`，包含錯誤回應。就緒探測和未匹配路徑不套用 |
+| src/app/bootstrap.rs | 組裝第一位管理員命令，交由 roles 執行提升交易 |
+| src/request.rs | 共用 HTTP 請求檢查與 `RequestDeadline`。Handler 從請求取得期限，無須依賴 app |
 | src/extractors/、src/auth/session.rs | 身分與權限的 HTTP 整合，詳見 2.1 |
 | migrations/、tests/ | schema、種子與跨模組驗收。純規則測試放在所屬模組 |
 

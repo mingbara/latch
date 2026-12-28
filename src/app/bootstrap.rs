@@ -11,7 +11,7 @@ use crate::{
     roles::{self, BootstrapError, BootstrapOutcome, PgBootstrap},
 };
 
-use super::{close_pool, connect};
+use super::database::{close_pool, connect};
 
 /// Time allowed for the promotion and any transaction retries.
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(10);
