@@ -12,6 +12,8 @@ use crate::{
     auth, config::DEFAULT_HASH_CONCURRENCY, error::HttpError, extractors, permissions, roles, users,
 };
 
+use crate::roles::ManagementOperation;
+
 use super::{
     health::ready,
     middleware::{CachePolicy, trace_request},
@@ -45,7 +47,7 @@ pub fn router(pool: PgPool, origin: &str) -> Router {
         origin,
         DEFAULT_HASH_CONCURRENCY,
         auth::Sessions::new(pool, true),
-        auth::AuthLimits::new(),
+        auth::AuthLimits::new(Default::default()),
     )
 }
 
@@ -57,7 +59,7 @@ pub(super) fn build_router(
     sessions: auth::Sessions,
     limits: auth::AuthLimits,
 ) -> Router {
-    let accounts = auth::PgRegistration(pool.clone());
+    let accounts = auth::PgAuth(pool.clone());
     let grants = permissions::PgPermissions::new(pool.clone());
     let user_directory = Router::new()
         .route("/users", get(users::list::<users::PgUsers>))
@@ -90,7 +92,7 @@ pub(super) fn build_router(
             "/users/{id}",
             require_management_permission(
                 patch(users::update_status::<users::PgUserStatus>),
-                permissions::USERS_UPDATE,
+                ManagementOperation::SetUserStatus,
             ),
         )
         .with_state(users::PgUserStatus(pool.clone()))
@@ -98,7 +100,7 @@ pub(super) fn build_router(
             "/users/{id}/roles",
             require_management_permission(
                 put(users::replace_roles::<roles::PgUserRoles>),
-                permissions::USERS_ASSIGN_ROLES,
+                ManagementOperation::ReplaceUserRoles,
             ),
         )
         .with_state(roles::PgUserRoles(pool.clone()))
@@ -106,25 +108,25 @@ pub(super) fn build_router(
             "/roles",
             require_management_permission(
                 post(roles::create::<roles::PgRoleManagement>),
-                permissions::ROLES_CREATE,
+                ManagementOperation::CreateRole,
             ),
         )
         .route(
             "/roles/{id}",
             require_management_permission(
                 patch(roles::update::<roles::PgRoleManagement>),
-                permissions::ROLES_UPDATE,
+                ManagementOperation::UpdateRole,
             )
             .merge(require_management_permission(
                 delete(roles::delete::<roles::PgRoleManagement>),
-                permissions::ROLES_DELETE,
+                ManagementOperation::DeleteRole,
             )),
         )
         .route(
             "/roles/{id}/permissions",
             require_management_permission(
                 put(roles::replace_permissions::<roles::PgRoleManagement>),
-                permissions::ROLES_UPDATE,
+                ManagementOperation::ReplaceRolePermissions,
             ),
         )
         .with_state(roles::PgRoleManagement(pool.clone()))
@@ -170,13 +172,13 @@ pub(super) fn build_router(
 /// Reject unauthenticated or unprivileged requests before extracting write inputs.
 fn require_management_permission<S>(
     method: MethodRouter<S>,
-    permission: &'static str,
+    operation: ManagementOperation,
 ) -> MethodRouter<S>
 where
     S: Clone + Send + Sync + 'static,
 {
     method.layer(middleware::from_fn_with_state(
-        extractors::RequirePermission(permission),
+        extractors::RequirePermission(operation.permission()),
         extractors::authorize::<permissions::PgPermissions>,
     ))
 }

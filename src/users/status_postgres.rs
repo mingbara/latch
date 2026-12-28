@@ -5,13 +5,8 @@ use std::time::Instant;
 use sqlx::{PgConnection, PgPool};
 
 use super::{User, model::SetStatus, policy, postgres::lock_user, service::UserStatusStore};
-use crate::{
-    permissions,
-    roles::{
-        ManagementError,
-        assignment_postgres::admin_facts,
-        management::{self, Mutation},
-    },
+use crate::roles::{
+    ManagementDecision, ManagementError, ManagementOperation, admin_facts, run_management,
 };
 
 /// Primary database adapter for administrator account status changes.
@@ -29,11 +24,11 @@ impl UserStatusStore for PgUserStatus {
         command: SetStatus,
         deadline: Instant,
     ) -> Result<User, ManagementError> {
-        let outcome = management::run(
+        let operation = ManagementOperation::SetUserStatus;
+        let outcome = run_management(
             &self.0,
-            "set_user_status",
+            operation,
             command.actor,
-            permissions::USERS_UPDATE,
             deadline,
             &command,
             |connection, command| Box::pin(apply_status(connection, command)),
@@ -41,7 +36,7 @@ impl UserStatusStore for PgUserStatus {
         .await?;
         if outcome.changed {
             tracing::info!(
-                operation = "set_user_status",
+                operation = operation.name(),
                 outcome = "committed",
                 actor_id = %command.actor,
                 target_id = %command.target,
@@ -57,35 +52,34 @@ impl UserStatusStore for PgUserStatus {
 async fn apply_status(
     connection: &mut PgConnection,
     command: &SetStatus,
-) -> Result<Result<Mutation<User>, ManagementError>, sqlx::Error> {
+) -> Result<ManagementDecision<User>, sqlx::Error> {
     let Some(current) = lock_user(connection, command.target).await? else {
-        return Ok(Err(ManagementError::NotFound));
+        return Ok(ManagementDecision::Rejected(ManagementError::NotFound));
     };
     let facts = admin_facts(connection, command.target).await?;
     let changed = match policy::status_changes(command, current.is_active, &facts) {
         Ok(changed) => changed,
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return Ok(ManagementDecision::Rejected(error)),
     };
-    let value = if changed {
-        let (id, email, is_active, created_at, updated_at) = sqlx::query_as(
-            "UPDATE users SET is_active = $2,
+    if !changed {
+        return Ok(ManagementDecision::Unchanged(current));
+    }
+
+    let (id, email, is_active, created_at, updated_at) = sqlx::query_as(
+        "UPDATE users SET is_active = $2,
                               auth_version = auth_version + CASE WHEN $2 THEN 0 ELSE 1 END,
                               updated_at = statement_timestamp()
              WHERE id = $1 RETURNING id, email, is_active, created_at, updated_at",
-        )
-        .bind(command.target)
-        .bind(command.active)
-        .fetch_one(connection)
-        .await?;
-        User {
-            id,
-            email,
-            is_active,
-            created_at,
-            updated_at,
-        }
-    } else {
-        current
-    };
-    Ok(Ok(Mutation { value, changed }))
+    )
+    .bind(command.target)
+    .bind(command.active)
+    .fetch_one(connection)
+    .await?;
+    Ok(ManagementDecision::Changed(User {
+        id,
+        email,
+        is_active,
+        created_at,
+        updated_at,
+    }))
 }

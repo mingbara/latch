@@ -11,7 +11,10 @@ use argon2::{
 use rand_core::{OsRng, RngCore};
 use tokio::{sync::Semaphore, task::spawn_blocking};
 
-use super::error::{PasswordError, RegistrationError};
+use super::{
+    error::PasswordError,
+    service::{HashPassword, VerifyPassword},
+};
 
 /// The cost settings used for new hashes and the precomputed dummy hash.
 const MEMORY_KIB: u32 = 19_456;
@@ -44,41 +47,6 @@ impl PasswordHasher {
             slots: Arc::new(Semaphore::new(concurrency)),
             concurrency,
         }
-    }
-
-    /// Hashes the original password on a blocking worker and returns its PHC string.
-    ///
-    /// The worker owns its permit. If the request times out, the running hash
-    /// still counts toward the concurrency limit until the worker finishes.
-    ///
-    /// # Errors
-    ///
-    /// Returns a capacity error when no slot is available, or a hashing error if
-    /// salt generation, Argon2id, or the blocking task fails.
-    pub(super) async fn hash(&self, password: String) -> Result<String, RegistrationError> {
-        self.hash_new(password).await.map_err(Into::into)
-    }
-
-    /// Hashes a new password using the common bounded worker pool.
-    pub(super) async fn hash_new(&self, password: String) -> Result<String, PasswordError> {
-        self.run("hash_password", move || hash_password(&password))
-            .await
-    }
-
-    /// Verifies the exact password against the stored PHC string, or the dummy hash.
-    ///
-    /// # Errors
-    ///
-    /// Returns a worker capacity error or reports hashing and malformed PHC failures.
-    pub(super) async fn verify(
-        &self,
-        password: String,
-        password_hash: Option<String>,
-    ) -> Result<bool, PasswordError> {
-        self.run("verify_password", move || {
-            verify_password(&password, password_hash.as_deref().unwrap_or(DUMMY_HASH))
-        })
-        .await
     }
 
     /// Runs a password operation with a permit held for the life of the blocking task.
@@ -127,6 +95,41 @@ impl PasswordHasher {
         })
         .await
         .map_err(|_| PasswordError::Failed)?
+    }
+}
+
+/// Prepares a credential on the shared bounded worker pool.
+impl HashPassword for PasswordHasher {
+    /// Hashes the exact password and returns its PHC string.
+    ///
+    /// The worker owns its permit until completion, including when the calling
+    /// future is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns capacity or failure errors from worker admission and hashing.
+    async fn hash_new(&self, password: String) -> Result<String, PasswordError> {
+        self.run("hash_password", move || hash_password(&password))
+            .await
+    }
+}
+
+/// Checks credentials on the shared bounded worker pool.
+impl VerifyPassword for PasswordHasher {
+    /// Verifies the exact password against the stored PHC string, or the dummy hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns a worker capacity error or reports hashing and malformed PHC failures.
+    async fn verify(
+        &self,
+        password: String,
+        password_hash: Option<String>,
+    ) -> Result<bool, PasswordError> {
+        self.run("verify_password", move || {
+            verify_password(&password, password_hash.as_deref().unwrap_or(DUMMY_HASH))
+        })
+        .await
     }
 }
 
@@ -204,7 +207,7 @@ mod tests {
     async fn verification_uses_exact_password_and_valid_dummy_parameters() {
         let hasher = PasswordHasher::new(1);
         let password = "  test 中文 password  ";
-        let hash = hasher.hash(password.into()).await.expect("valid hash");
+        let hash = hasher.hash_new(password.into()).await.expect("valid hash");
         assert!(
             hasher
                 .verify(password.into(), Some(hash.clone()))
@@ -229,8 +232,8 @@ mod tests {
     async fn saturation_refuses_additional_hash_work() {
         let hasher = PasswordHasher::new(1);
         let _held = hasher.slots.acquire().await.expect("permit");
-        let result = hasher.hash("test password characters".into()).await;
-        assert!(matches!(result, Err(RegistrationError::HashCapacity)));
+        let result = hasher.hash_new("test password characters".into()).await;
+        assert!(matches!(result, Err(PasswordError::Capacity)));
         let result = hasher.verify("test password characters".into(), None).await;
         assert!(matches!(result, Err(PasswordError::Capacity)));
     }

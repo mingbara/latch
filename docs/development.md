@@ -4,6 +4,8 @@
 
 ## 已完成
 
+- 總審查修正涵蓋可信代理與限流、空內容契約、背景日誌、Session 過期索引與分批清理、交易及 Session 計時。角色替換在進入 port 前正規化，管理操作共用權限對照，登入與改密碼可注入失敗的密碼工作。部署設定見 [README](../README.md#反向代理與登入限流)。
+
 - 拆分 [app 組裝入口](../src/app.rs)，保留 `serve`、`router`、`migrate`、`bootstrap_admin` 與公開錯誤型別。各檔責任見[規格第 2 節](spec.md#2-程式邊界)。
 
 - 總審查 P1-02、P2-02 已補上十個業務讀取的分段計時與錯誤分類，以及密碼工作並行量。排查方式見 [README](../README.md#用請求識別碼排查延遲)。
@@ -25,12 +27,14 @@
 
 ## 待辦
 
-- [ ] P1-01 確認部署代理如何覆寫來源位址及由哪一層限流。現有程序仍只使用直接連線 IP。
-- [ ] P2-01、P2-03 至 P2-05、P3-01 依序處理登出空內容契約、角色集合正規化、密碼工作失敗注入、roles 匯出及認證 adapter 命名。
+- [ ] 在正式代理核對實際直接連線位址和 X-Real-IP 覆寫設定，升級前用 `server --migrate` 建立過期索引。大表先評估建索引的鎖定影響。
 
 - [ ] 上線前以實際部署硬體、代理及代表性資料量驗證容量與限流。確認稽核日誌的存取權和保留期限。
 
 ## 決策
+
+- 代理清單預設為空，使用明確列入的直接來源 IP 及單一 X-Real-IP。超過個別額度回 429，新鍵無可用容量回 503。登出與角色刪除共用空內容檢查。
+- stdout 由獨立執行緒消費有界佇列，滿載或輸出失敗時可能遺失事件，含管理稽核。監控 `dropped_events`，程序退出最多等待日誌 250 ms。若要求完整稽核，另行設計持久化方案。
 
 - 新業務路由加入 `app/router.rs` 的 `business` 群組，在套用中介層前完成合併及 405 設定。快取策略由群組指定，追蹤層在逾時轉成回應後寫入標頭，無須另列路徑。共用期限放在 `request.rs`。
 
@@ -42,8 +46,8 @@
 - 管理員初始化明確使用 READ COMMITTED。先鎖固定 Admin 角色列，再用下一條 SQL 取得鎖後的最新資料。角色指派不遞增 auth_version。階段 5 的指派及啟停必須沿用相同鎖序。
 - 由 database::write 共用註冊、改密碼與初始化的提交分類及有限重試。政策拒絕和已是 Admin 均回滾，只有新指派提交後才寫入提升紀錄。CLI 以 local_operator 表示本機維運者，實際執行人需由主機稽核紀錄識別。
 
-- 使用 tower-sessions-core 0.15 的 Record、Id、SessionStore 及既有 PostgreSQL store。登入建立全新記錄，續期只 UPDATE 仍有效的列，避免 save 的 upsert 在登出後重建 Session。以 expiry_date 欄位判定閒置期限，每次另檢查 issued_at。每分鐘最多清除 500 筆，驗證不依賴排程。
-- 註冊與登入共用程序內的直接連線 IP 額度，不信任轉送標頭。每種限流鍵最多保留 4096 個。正式服務遵守 COOKIE_SECURE，直接使用 app::router 的測試預設 Secure。
+- 使用 tower-sessions-core 0.15 的 Record、Id、SessionStore 及既有 PostgreSQL store。登入建立全新記錄，續期只 UPDATE 仍有效的列，避免 save 的 upsert 在登出後重建 Session。以 expiry_date 欄位判定閒置期限，每次另檢查 issued_at。每輪最多四批各 500 筆，共用 5 秒預算，驗證不依賴排程。
+- 註冊與登入共用程序內的來源 IP 額度。每種限流鍵最多保留 4096 個。正式服務遵守 COOKIE_SECURE，直接使用 app::router 的測試預設 Secure。
 
 - Rustdoc 使用英文，專案指引與交接維持繁體中文。新增或修改程式時同步維護說明，依[第 7 節](spec.md#設定與品質檢查)檢查私有項目、文件連結和範例。階段 3 起沿用這些檢查。
 
@@ -57,6 +61,19 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+
+- 2026-12-29　**架構審查**　依規格第 2、5、6、7 節複核本次修正。
+  - **單一職責**　`src/bin/support/mod.rs` 負責有界輸出，`src/app/maintenance.rs:41` 管理清理預算，`src/auth/session.rs:178` 保留 Session SQL。兩個命令在 Tokio 結束後限時排空，管理命令成功訊息有保留位置。
+  - **累積複雜度**　`src/roles/model.rs:102` 的 ManagementDecision 區分變更、無變更及拒絕。`src/roles/management.rs:71` 只提交變更，其餘回滾。已確認回滾的可重試錯誤仍重跑完整驗權。
+  - **依賴方向**　`src/auth/service.rs:38` 依賴 HashPassword 與 VerifyPassword 等窄介面，具體工作由組裝層提供。users 經 roles 的顯式匯出取用管理交易與純規則。業務服務未依賴 HTTP、Session 或 SQLx。
+  - **重複知識**　`src/request.rs:52` 統一登出與 DELETE 空內容契約。`src/roles/model.rs:60` 集中權限與操作名稱，路由及交易仍分別驗權。
+  - **變更成本**　新增管理動作時，在 ManagementOperation 定義權限與名稱，由 `src/app/router.rs:55` 和對應 adapter 指定動作，補上端點及交易測試。調整現有動作的權限只需修改共用對照和預期測試。
+  - **全局架構**　HTTP → `src/roles/assignment_service.rs:26` → PgUserRoles，進入 port 前正規化，鎖後驗證集合與 Admin 保護。users 寫帳號，roles 寫關聯，permissions 仍唯讀。認證流程經 PgAuth 及 Session 介面，儲存失敗拒絕操作。寫入逾時補上 deadline_exceeded，外層取消仍可能缺少未完成步驟的計時。
+- 2026-12-29　複核修正完成。初始化會檢查過期索引有效性和第一個鍵，既有無索引資料庫仍可唯讀驗證。保留原兩份業務 migration。日誌佇列滿載、輸出失敗及程式退出均有遺失風險，已在 README 說明。
+
+- 2026-12-29　初次整合時清理函式與呼叫端尚未同步，更新後編譯通過。代理測試單獨掛載 auth 路由時遺漏 RequestDeadline，補齊後兩條 500 回應均恢復預期 422。首次冒煙驗收的自動審批因用量限制中斷，續做後獲准。修正臨時腳本的 Python 模組別名後，實際代理與 stdout 阻塞驗收通過。複核另發現管理員命令成功訊息同步寫入 stdout，接續改由有界佇列處理。
+
+- 2026-12-29　開始總審查後的修正。按規格第 2、5、6、7 節分工處理 HTTP 與日誌、核心依賴及 Session 維運。保留既有 Nix 暫存變更與未追蹤的舊審查報告。沙箱無法寫入 Nix 快取，改用 Nix store 的 Rust 1.100.1 和 PostgreSQL 17.12。基線 `cargo check --locked` 通過。以 `initdb -D "$D/data" --auth=trust --locale=C --encoding=UTF8` 初始化本次臨時叢集，核准後以 `pg_ctl -D "$D/data" -l "$D/server.log" -o "-k $D -h 127.0.0.1 -p 58746" start` 和 `createdb latch_test` 建立隔離控制庫。
 
 - 2026-12-29　**架構審查**　已將六項必查問題寫入 [AGENTS.md](../AGENTS.md#模組設計與架構審查) 和[規格第 7 節](spec.md#每次變更的架構審查)。以 HTTP 反向依賴 app 及快取路徑重複維護為例，要求後續審查逐項提供依據。僅變更文件，未改動執行流程或資料邊界。`git diff --check` 通過，另用 `sed` 和 `grep -Fq` 確認兩份文件的六項名稱、原四項檢查及章節連結。
 
@@ -112,10 +129,14 @@
 
 ## 下一步
 
-1. 先以實際代理設定驗證 P1-01，涵蓋兩個不同來源、非可信連線偽造轉送標頭、超限回 429 及 Retry-After。
+1. 依 README 在正式 HTTPS 代理上重做本機已通過的來源隔離、非可信連線偽造轉送標頭、429 與 Retry-After 檢查，確認 stdout 收集器可跟上流量。
 2. 在部署環境用 release 版本及實際 HTTPS 代理重測登入、讀取、管理混合負載。以固定到達率比較基準與五倍流量，收集 CPU、記憶體、雜湊名額、連線池和 Admin 鎖等待。依實測調整 HASH_CONCURRENCY 與限流，保留 Argon2id 強度。
 
 ## 驗證結果
+
+- 2026-12-29　總審查修正後，`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58746/latch_test cargo test --locked --all-targets` 89 項通過，含 lib 44 項、兩個執行檔各 2 項、tests 目錄 41 項。lib 含使用真實 PostgreSQL 的清理測試，驗證 2,001 筆過期資料、鎖定列、四批上限和保留有效資料。整合測試涵蓋同名錯誤索引、Admin 鎖逾時 503 與解除後 201、請求識別碼、Session 失敗分類、空內容及 CLI 輸出。
+- `cargo fmt --all -- --check`、`cargo build --locked --bins`、`cargo clippy --locked --all-targets --all-features -- -D warnings`、`cargo clippy --locked --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo test --locked --doc`（1 例）、`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --locked --no-deps --document-private-items` 和 `git diff --check` 通過。
+- 在獨立 latch_smoke2_test 執行兩次 `target/debug/server --migrate`。以 `APP_ENV=production TRUSTED_PROXY_IPS=127.0.0.1 BIND_ADDR=127.0.0.1:58747` 啟動伺服器，由臨時 Python HTTP 代理在 58748 覆寫 X-Real-IP。代理與直接連線各測 31 次，個別來源第 31 次回 429 並帶 Retry-After，另一來源能註冊登入。驗證管理員提升、非空登出與 DELETE 回 422 且無副作用、空內容成功、舊 Cookie 回 401、日誌未見測試密碼與 Session ID。stdout 滿管道下 bootstrap-admin 正常退出。暫停讀取伺服器 stdout 期間 1,200 次 /ready 皆 200，SIGTERM 正常退出。已用 `pg_ctl -D /tmp/latch-review.MdOf47fc/data stop -m fast` 關閉測試叢集。未驗證部署 TLS、正式代理、Docker 建置或五倍負載。
 
 - 2026-12-29　app 拆分後，`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58639/latch_test cargo test --all-targets --locked --offline` 通過 37 個單元及 40 個整合測試。`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo test --doc`（1 例）、`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items` 全過。
 - 在獨立 `latch_smoke_test` 執行 `target/debug/server --migrate`，以 `APP_ENV=production` 啟動 `target/debug/server` 並直連 loopback。`GET /ready` 回 200，未登入的 `GET /users` 回 401。向 `POST /auth/register` 宣告 100 bytes 只送 1 byte，10 秒後回 503 `request_timeout`，401 和 503 都有 no-store 和請求 ID。SIGTERM 正常退出，已用 `pg_ctl -D /tmp/latch-app.8eZm9aMJ/data stop -m fast` 關閉測試叢集。未涵蓋部署代理。

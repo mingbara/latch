@@ -520,6 +520,65 @@ async fn each_auth_mutation_requires_a_trusted_origin_csrf_header_and_json() -> 
 }
 
 #[tokio::test]
+async fn logout_rejects_streamed_payloads_before_revocation() -> TestResult {
+    with_test_database(|options| async move {
+        let pool = PgPoolOptions::new().connect_with(options).await?;
+        database::initialize(&pool).await?;
+        let router = app::router(pool, ORIGIN);
+        register(&router).await?;
+        let logged_in = login(&router, EMAIL, PASSWORD, None).await?;
+        let cookie = session_cookie(&logged_in);
+
+        for (body, content_type, expected) in [
+            (
+                Body::from("{}"),
+                Some("application/json"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                Body::from("broken json"),
+                Some("application/json"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                Body::from("payload"),
+                None,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (Body::empty(), None, StatusCode::NO_CONTENT),
+        ] {
+            let mut builder = Request::post("/auth/logout")
+                .header(header::ORIGIN, ORIGIN)
+                .header("x-csrf-protection", "1")
+                .header(header::COOKIE, cookie);
+            if let Some(content_type) = content_type {
+                builder = builder.header(header::CONTENT_TYPE, content_type);
+            }
+            let request = builder.body(Body::from_stream(body.into_data_stream()))?;
+            let response = router.clone().oneshot(request).await?;
+            assert_eq!(response.status(), expected);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            if expected == StatusCode::NO_CONTENT {
+                assert_cookie_removed(&response);
+            } else {
+                assert!(!response.headers().contains_key(header::SET_COOKIE));
+                assert_eq!(me(&router, Some(cookie)).await?.status(), StatusCode::OK);
+            }
+        }
+        assert_eq!(
+            me(&router, Some(cookie)).await?.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            logout(&router, Some(cookie)).await?.status(),
+            StatusCode::NO_CONTENT
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn password_commit_invalidates_previous_sessions_even_if_cleanup_fails() -> TestResult {
     with_test_database(|options| async move {
         let pool = PgPoolOptions::new().connect_with(options).await?;
@@ -603,6 +662,7 @@ async fn login_from_peer(
             "x-forwarded-for",
             format!("203.0.113.{}", peer.port() % 100 + 1),
         )
+        .header("x-real-ip", format!("203.0.113.{}", peer.port() % 100 + 1))
         .extension(ConnectInfo(peer))
         .body(Body::from(
             json!({"email": email, "password": PASSWORD}).to_string(),
@@ -637,6 +697,7 @@ async fn peer_limit_ignores_forwarded_addresses_and_covers_registration() -> Tes
             .header("x-csrf-protection", "1")
             .header(header::CONTENT_TYPE, "application/json")
             .header("x-forwarded-for", "203.0.113.200")
+            .header("x-real-ip", "203.0.113.200")
             .extension(ConnectInfo(SocketAddr::from(([192, 0, 2, 1], 12345))))
             .body(Body::from(
                 json!({"email": EMAIL, "password": PASSWORD}).to_string(),

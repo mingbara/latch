@@ -5,7 +5,10 @@ use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use crate::{
-    database::write::{AttemptError, WriteError, commit_write, retry_write, rollback_write},
+    database::write::{
+        AttemptError, WriteError, acquire_write, begin_write, cancel_write, commit_write,
+        retry_write, rollback_write, statement_timeout,
+    },
     users,
 };
 
@@ -79,15 +82,14 @@ impl PgBootstrap {
         user_id: Uuid,
         deadline: Instant,
     ) -> Result<Result<BootstrapOutcome, BootstrapError>, AttemptError> {
-        let unavailable = || AttemptError::Rejected(WriteError::Unavailable);
         // The eligibility read must take a fresh snapshot after acquiring the lock.
-        let mut tx = timeout_at(
+        let mut connection = acquire_write(&self.0, deadline).await?;
+        let mut tx = begin_write(
+            &mut connection,
             deadline,
-            self.0.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED"),
+            "BEGIN ISOLATION LEVEL READ COMMITTED",
         )
-        .await
-        .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())?;
+        .await?;
         let write = timeout_at(deadline, async {
             let state = bootstrap_state(&mut tx, user_id).await?;
             let outcome = policy::bootstrap(state);
@@ -97,7 +99,7 @@ impl PgBootstrap {
             Ok::<_, sqlx::Error>(outcome)
         })
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(statement_timeout)?;
 
         match write {
             Ok(Ok(BootstrapOutcome::Promoted)) => {
@@ -105,10 +107,7 @@ impl PgBootstrap {
                 Ok(Ok(BootstrapOutcome::Promoted))
             }
             Ok(outcome) => {
-                timeout_at(deadline, tx.rollback())
-                    .await
-                    .map_err(|_| unavailable())?
-                    .map_err(|_| unavailable())?;
+                cancel_write(tx, deadline).await?;
                 Ok(outcome)
             }
             Err(error) => Err(rollback_write(tx, &error, deadline).await),
@@ -141,9 +140,16 @@ async fn bootstrap_state(
 ///
 /// Propagates database failures and fails closed if the seeded Admin row is absent.
 pub(super) async fn lock_admin(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-    sqlx::query_scalar::<_, Uuid>("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+    let started = Instant::now();
+    let locked = sqlx::query_scalar::<_, Uuid>("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
         .bind(ADMIN_ROLE_ID)
         .fetch_one(connection)
-        .await?;
-    Ok(())
+        .await;
+    tracing::info!(
+        operation = "database.admin_lock",
+        lock_wait_ms = started.elapsed().as_secs_f64() * 1000.0,
+        outcome = if locked.is_ok() { "success" } else { "error" },
+        "administrator lock attempt completed"
+    );
+    locked.map(|_| ())
 }

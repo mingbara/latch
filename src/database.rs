@@ -1,7 +1,7 @@
 //! Shared PostgreSQL operations and schema lifecycle.
 //!
 //! Business migrations are embedded in the binary. Session schema creation is
-//! handled by the PostgreSQL session store.
+//! handled by the PostgreSQL session store before Latch adds its expiry index.
 
 use sqlx::{
     Column, Executor, PgPool, Statement, TypeInfo,
@@ -27,6 +27,9 @@ pub enum DatabaseError {
     /// The session store could not initialize its schema.
     #[error("session migration failed")]
     SessionMigration(#[source] sqlx::Error),
+    /// The session expiry index is missing, unusable, or has an incompatible definition.
+    #[error("session expiry index is missing or incompatible")]
+    SessionExpiryIndex,
     /// The business migration history could not be read.
     #[error("business migration history check failed")]
     BusinessHistory(#[source] MigrateError),
@@ -44,7 +47,7 @@ pub enum DatabaseError {
     SessionColumnTypes,
 }
 
-/// Apply business migrations, initialize the session store, and verify both schemas.
+/// Apply business migrations, initialize and index the session store, then verify both schemas.
 ///
 /// The supplied pool must connect with privileges to perform both schema
 /// initialization steps. Each step can be rerun after a prior successful run.
@@ -52,8 +55,9 @@ pub enum DatabaseError {
 /// # Errors
 ///
 /// Returns [`DatabaseError::BusinessMigration`] if business migration fails,
-/// [`DatabaseError::SessionMigration`] if session setup fails, or an error from
-/// [`verify`] if the resulting database does not pass verification.
+/// [`DatabaseError::SessionMigration`] if session setup fails,
+/// [`DatabaseError::SessionExpiryIndex`] if an incompatible expiry index exists,
+/// or an error from [`verify`] if the resulting database does not pass verification.
 pub async fn initialize(pool: &PgPool) -> Result<(), DatabaseError> {
     MIGRATOR
         .run(pool)
@@ -63,7 +67,42 @@ pub async fn initialize(pool: &PgPool) -> Result<(), DatabaseError> {
         .migrate()
         .await
         .map_err(DatabaseError::SessionMigration)?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS latch_session_expiry_idx
+         ON tower_sessions.session (expiry_date)",
+    )
+    .execute(pool)
+    .await
+    .map_err(DatabaseError::SessionMigration)?;
+    verify_session_expiry_index(pool).await?;
     verify(pool).await
+}
+
+/// Confirm that the installed index can support an ordered scan by session expiry.
+///
+/// This check belongs to initialization so read-only verification also accepts
+/// databases created before the index was introduced.
+async fn verify_session_expiry_index(pool: &PgPool) -> Result<(), DatabaseError> {
+    let usable = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT FROM pg_catalog.pg_index i
+             JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+             JOIN pg_catalog.pg_am am ON am.oid = idx.relam
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+             WHERE i.indrelid = 'tower_sessions.session'::regclass
+               AND idx.relname = 'latch_session_expiry_idx'
+               AND am.amname = 'btree' AND a.attname = 'expiry_date'
+               AND i.indisvalid AND i.indisready AND i.indpred IS NULL
+         )",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(DatabaseError::SessionMigration)?;
+    if usable {
+        Ok(())
+    } else {
+        Err(DatabaseError::SessionExpiryIndex)
+    }
 }
 
 /// Verify migration history and required schema projections without changing the database.

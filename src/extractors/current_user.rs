@@ -4,7 +4,7 @@ use axum::{extract::FromRequestParts, http::request::Parts};
 use uuid::Uuid;
 
 use crate::{
-    auth::{PgRegistration, Sessions, VerifiedSession},
+    auth::{PgAuth, Sessions, VerifiedSession},
     error::HttpError,
 };
 
@@ -48,7 +48,7 @@ async fn verified_session(parts: &mut Parts) -> Result<VerifiedSession, HttpErro
         .ok_or(HttpError::Internal)?;
     let accounts = parts
         .extensions
-        .get::<PgRegistration>()
+        .get::<PgAuth>()
         .ok_or(HttpError::Internal)?;
     let session = sessions.verify(&parts.headers, accounts).await?;
     parts.extensions.insert(session);

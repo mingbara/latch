@@ -3,7 +3,7 @@
 //! The [HTTP layer](self::http) validates the request and passes the
 //! command to the [registration service](service::register). The service hashes
 //! the password before invoking the [persistence port](service::RegistrationStore).
-//! The [PostgreSQL adapter](postgres::PgRegistration) commits the account and its
+//! The [PostgreSQL adapter](postgres::PgAuth) commits the account and its
 //! default role assignment in one transaction.
 
 mod dto;
@@ -21,4 +21,4 @@ pub(crate) use session::{Sessions, VerifiedSession};
 
 pub(crate) use http::router;
 pub(crate) use password::PasswordHasher;
-pub(crate) use postgres::PgRegistration;
+pub(crate) use postgres::PgAuth;

@@ -1,6 +1,12 @@
 //! Role projections, management commands and locked administrator facts.
 
+use std::collections::BTreeSet;
+
 use uuid::Uuid;
+
+use crate::permissions;
+
+use super::{ManagementError, assignment};
 
 /// The public fields of a role.
 pub(crate) struct Role {
@@ -47,6 +53,68 @@ pub(crate) struct AdminFacts {
     pub(crate) target_admin: bool,
     /// Whether another active user holds the built-in Admin role.
     pub(crate) other_active_admin: bool,
+}
+
+/// A management action with the same authorization requirement at both checks.
+#[derive(Clone, Copy)]
+pub(crate) enum ManagementOperation {
+    /// Change a user's account activity flag.
+    SetUserStatus,
+    /// Replace a user's role assignments.
+    ReplaceUserRoles,
+    /// Create a custom role.
+    CreateRole,
+    /// Change a custom role's metadata.
+    UpdateRole,
+    /// Delete a custom role.
+    DeleteRole,
+    /// Replace a custom role's permission grants.
+    ReplaceRolePermissions,
+}
+
+/// Maps management actions to persisted permission codes and audit labels.
+impl ManagementOperation {
+    /// Return the catalog code required for this operation.
+    pub(crate) const fn permission(self) -> &'static str {
+        match self {
+            Self::SetUserStatus => permissions::USERS_UPDATE,
+            Self::ReplaceUserRoles => permissions::USERS_ASSIGN_ROLES,
+            Self::CreateRole => permissions::ROLES_CREATE,
+            Self::UpdateRole | Self::ReplaceRolePermissions => permissions::ROLES_UPDATE,
+            Self::DeleteRole => permissions::ROLES_DELETE,
+        }
+    }
+
+    /// Return the operation label used for retry and audit events.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::SetUserStatus => "set_user_status",
+            Self::ReplaceUserRoles => "replace_user_roles",
+            Self::CreateRole => "create_role",
+            Self::UpdateRole => "update_role",
+            Self::DeleteRole => "delete_role",
+            Self::ReplaceRolePermissions => "replace_role_permissions",
+        }
+    }
+}
+
+/// The decision produced by a management callback before ending the transaction.
+pub(crate) enum ManagementDecision<T> {
+    /// The adapter modified rows and the transaction must commit.
+    Changed(
+        /// The result to report after commit.
+        T,
+    ),
+    /// The desired state already holds and the transaction can roll back.
+    Unchanged(
+        /// The result to report after rollback.
+        T,
+    ),
+    /// A business rule rejected the mutation and the transaction must roll back.
+    Rejected(
+        /// The domain error to report after rollback.
+        ManagementError,
+    ),
 }
 
 /// A management result and whether producing it changed persisted state.
@@ -104,13 +172,30 @@ pub(super) struct AssignmentDifference {
 }
 
 /// A complete replacement of the target user's role assignments.
-pub(super) struct ReplaceUserRoles {
+pub(crate) struct ReplaceUserRoles {
     /// The authenticated administrator requesting the replacement.
     pub(super) actor: Uuid,
     /// The user whose role assignments may change.
     pub(super) target: Uuid,
     /// The deduplicated desired roles, including the built-in User role.
-    pub(super) desired: std::collections::BTreeSet<Uuid>,
+    desired: BTreeSet<Uuid>,
+}
+
+/// Constructs and exposes the complete desired role set.
+impl ReplaceUserRoles {
+    /// Deduplicate requested roles and retain the default User role.
+    pub(super) fn new(actor: Uuid, target: Uuid, role_ids: Vec<Uuid>) -> Self {
+        Self {
+            actor,
+            target,
+            desired: assignment::normalize(role_ids),
+        }
+    }
+
+    /// Borrow the normalized assignments, including the default role.
+    pub(super) fn desired(&self) -> &BTreeSet<Uuid> {
+        &self.desired
+    }
 }
 
 /// A role response and the optional audit difference produced by its transaction.

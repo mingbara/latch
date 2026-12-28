@@ -29,10 +29,52 @@ async fn check_database(options: PgConnectOptions) -> TestResult {
     ));
 
     initialize(&pool).await?;
+    sqlx::query("DROP INDEX tower_sessions.latch_session_expiry_idx")
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO tower_sessions.session (id, data, expiry_date)
+         VALUES ('existing-session', ''::bytea, now() + interval '1 hour')",
+    )
+    .execute(&pool)
+    .await?;
     pool.close().await;
 
     let pool = PgPoolOptions::new().connect_with(options.clone()).await?;
     initialize(&pool).await?;
+    let expiry_index: Option<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+         WHERE schemaname = 'tower_sessions' AND tablename = 'session'
+           AND indexname = 'latch_session_expiry_idx'",
+    )
+    .fetch_optional(&pool)
+    .await?;
+    assert!(
+        expiry_index.is_some_and(|definition| definition.ends_with("USING btree (expiry_date)"))
+    );
+    let session_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tower_sessions.session WHERE id = 'existing-session'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(session_count, 1);
+    initialize(&pool).await?;
+
+    sqlx::query("DROP INDEX tower_sessions.latch_session_expiry_idx")
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "CREATE INDEX latch_session_expiry_idx ON tower_sessions.session (id, expiry_date)",
+    )
+    .execute(&pool)
+    .await?;
+    assert!(matches!(
+        initialize(&pool).await,
+        Err(DatabaseError::SessionExpiryIndex)
+    ));
+    sqlx::query("DROP INDEX tower_sessions.latch_session_expiry_idx")
+        .execute(&pool)
+        .await?;
 
     let read_only = PgPoolOptions::new()
         .connect_with(
@@ -43,6 +85,7 @@ async fn check_database(options: PgConnectOptions) -> TestResult {
         .await?;
     verify(&read_only).await?;
     read_only.close().await;
+    initialize(&pool).await?;
 
     let roles: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, name FROM roles ORDER BY name")
         .fetch_all(&pool)

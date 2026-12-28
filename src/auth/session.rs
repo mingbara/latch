@@ -3,6 +3,8 @@
 //! Creation uses the tower-sessions store. Expiry renewal updates an existing,
 //! unexpired row so that a concurrent logout cannot recreate the session.
 
+use std::{future::Future, time::Instant};
+
 use axum::http::{HeaderMap, HeaderValue, header};
 use serde_json::json;
 use sqlx::PgPool;
@@ -10,12 +12,13 @@ use time::{Duration, OffsetDateTime};
 use tower_sessions_core::{
     SessionStore,
     session::{Id, Record},
+    session_store::Error as StoreError,
 };
 use tower_sessions_sqlx_store::PostgresStore;
 use uuid::Uuid;
 
-use super::{error::AuthError, postgres::PgRegistration, service};
-use crate::error::HttpError;
+use super::{error::AuthError, postgres::PgAuth, service};
+use crate::{database::read::observe_query, error::HttpError};
 
 /// Browser credential name, shared by the issuing and clearing cookies.
 const COOKIE_NAME: &str = "latch_session";
@@ -78,10 +81,7 @@ impl Sessions {
             .into(),
             expiry_date: now + IDLE,
         };
-        self.store
-            .create(&mut record)
-            .await
-            .map_err(|_| dependency_failure("create"))?;
+        observe_store("session.create", self.store.create(&mut record)).await?;
         self.cookie(&record.id.to_string(), None)
     }
 
@@ -101,17 +101,20 @@ impl Sessions {
         session: VerifiedSession,
     ) -> Result<HeaderValue, HttpError> {
         // Keep cleanup within the response margin reserved by the password handler.
-        if !matches!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(75),
-                self.store.delete(&session.id)
-            )
-            .await,
-            Ok(Ok(()))
-        ) {
+        let started = Instant::now();
+        if tokio::time::timeout(
+            std::time::Duration::from_millis(75),
+            observe_store("session.delete", self.store.delete(&session.id)),
+        )
+        .await
+        .is_err()
+        {
             tracing::warn!(
-                operation = "password_change_session_cleanup",
-                "could not remove revoked session"
+                operation = "session.delete",
+                outcome = "error",
+                error_code = "deadline_exceeded",
+                duration_ms = started.elapsed().as_secs_f64() * 1000.0,
+                "session store operation failed"
             );
         }
         self.clear_cookie()
@@ -124,14 +127,10 @@ impl Sessions {
     pub(crate) async fn verify(
         &self,
         headers: &HeaderMap,
-        accounts: &PgRegistration,
+        accounts: &PgAuth,
     ) -> Result<VerifiedSession, HttpError> {
         let id = cookie_id(headers)?.ok_or(HttpError::Unauthenticated)?;
-        let record = self
-            .store
-            .load(&id)
-            .await
-            .map_err(|_| dependency_failure("load"))?;
+        let record = observe_store("session.load", self.store.load(&id)).await?;
         let Some((session, issued_at)) = record
             .as_ref()
             .filter(|record| record.id == id)
@@ -152,60 +151,72 @@ impl Sessions {
         let Some(expires_at) = expiry(OffsetDateTime::now_utc(), issued_at) else {
             return self.reject(id).await;
         };
-        let updated = sqlx::query(
-            "UPDATE tower_sessions.session
-             SET expiry_date = GREATEST(expiry_date, $2)
-             WHERE id = $1 AND expiry_date > clock_timestamp()
-                 AND $3 > clock_timestamp()",
-        )
-        .bind(id.to_string())
-        .bind(expires_at)
-        .bind(issued_at + ABSOLUTE)
-        .execute(&self.pool)
+        let updated = observe_query(&self.pool, "session.renew", async |connection| {
+            sqlx::query(
+                "UPDATE tower_sessions.session
+                 SET expiry_date = GREATEST(expiry_date, $2)
+                 WHERE id = $1 AND expiry_date > clock_timestamp()
+                     AND $3 > clock_timestamp()",
+            )
+            .bind(id.to_string())
+            .bind(expires_at)
+            .bind(issued_at + ABSOLUTE)
+            .execute(connection)
+            .await
+        })
         .await
-        .map_err(|_| dependency_failure("renew"))?;
+        .map_err(|_| HttpError::DatabaseUnavailable)?;
         if updated.rows_affected() == 0 {
             return self.reject(id).await;
         }
         Ok(session)
     }
 
-    /// Delete up to 500 expired records, skipping rows locked by other requests.
+    /// Delete up to the specified number of expired records, skipping locked rows.
     ///
     /// Returns the number removed or the underlying SQL failure for sanitized logging.
-    pub(crate) async fn cleanup_expired(&self) -> Result<u64, sqlx::Error> {
+    pub(crate) async fn cleanup_expired(&self, batch_size: i64) -> Result<u64, sqlx::Error> {
         sqlx::query(
             "DELETE FROM tower_sessions.session WHERE id IN (
                  SELECT id FROM tower_sessions.session
-                 WHERE expiry_date <= clock_timestamp()
-                 ORDER BY expiry_date LIMIT 500 FOR UPDATE SKIP LOCKED
+                 WHERE expiry_date <= statement_timestamp()
+                 ORDER BY expiry_date LIMIT $1 FOR UPDATE SKIP LOCKED
              )",
         )
+        .bind(batch_size)
         .execute(&self.pool)
         .await
         .map(|result| result.rows_affected())
+    }
+
+    /// Read the oldest expired record's age in seconds using the expiry index.
+    ///
+    /// Includes rows skipped due to locks. An empty result means no expired rows
+    /// were visible at the start of this statement.
+    pub(crate) async fn oldest_expired_age(&self) -> Result<Option<f64>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXTRACT(EPOCH FROM (statement_timestamp() - expiry_date))::double precision
+             FROM tower_sessions.session
+             WHERE expiry_date <= statement_timestamp()
+             ORDER BY expiry_date LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
     }
 
     /// Remove an invalid session before returning an authentication rejection.
     ///
     /// Expiry and account version prevent further use even if removal fails.
     async fn reject(&self, id: Id) -> Result<VerifiedSession, HttpError> {
-        if self.store.delete(&id).await.is_err() {
-            tracing::warn!(
-                operation = "invalid_session_cleanup",
-                "could not remove session"
-            );
-        }
+        // The observer reports cleanup failures before returning.
+        let _ = observe_store("session.delete", self.store.delete(&id)).await;
         Err(HttpError::Unauthenticated)
     }
 
     /// Delete the session selected by the incoming cookie, if any.
     async fn revoke(&self, headers: &HeaderMap) -> Result<(), HttpError> {
         if let Some(id) = cookie_id(headers)? {
-            self.store
-                .delete(&id)
-                .await
-                .map_err(|_| dependency_failure("revoke"))?;
+            observe_store("session.delete", self.store.delete(&id)).await?;
         }
         Ok(())
     }
@@ -276,10 +287,44 @@ fn expiry(now: OffsetDateTime, issued_at: OffsetDateTime) -> Option<OffsetDateTi
     (issued_at <= now && now < absolute).then(|| (now + IDLE).min(absolute))
 }
 
-/// Log the failed store operation without logging the session or the driver error.
-fn dependency_failure(operation: &'static str) -> HttpError {
-    tracing::warn!(operation, "session store unavailable");
-    HttpError::DatabaseUnavailable
+/// Observe a store call using only timing and the error variant exposed by the store.
+///
+/// The store includes connection acquisition inside the future and flattens SQLx
+/// errors to strings. Never emit or parse those strings.
+async fn observe_store<T>(
+    operation: &'static str,
+    future: impl Future<Output = Result<T, StoreError>>,
+) -> Result<T, HttpError> {
+    let started = Instant::now();
+    let result = future.await;
+    let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+    match result {
+        Ok(value) => {
+            tracing::info!(
+                operation,
+                duration_ms,
+                outcome = "success",
+                error_code = "none",
+                "session store operation completed"
+            );
+            Ok(value)
+        }
+        Err(error) => {
+            let error_code = match error {
+                StoreError::Encode(_) => "encode",
+                StoreError::Decode(_) => "decode",
+                StoreError::Backend(_) => "store_backend",
+            };
+            tracing::warn!(
+                operation,
+                duration_ms,
+                outcome = "error",
+                error_code,
+                "session store operation failed"
+            );
+            Err(HttpError::DatabaseUnavailable)
+        }
+    }
 }
 
 #[cfg(test)]

@@ -7,7 +7,10 @@ use uuid::Uuid;
 use crate::{
     database::{
         read::observe_read,
-        write::{AttemptError, WriteError, finish_write, retry_write},
+        write::{
+            AttemptError, WriteError, acquire_write, begin_write, finish_write, retry_write,
+            statement_timeout,
+        },
     },
     roles,
     users::{self, Credentials, User},
@@ -21,13 +24,13 @@ use super::{
 
 /// Implements account authentication contracts using a shared PostgreSQL pool.
 #[derive(Clone)]
-pub(crate) struct PgRegistration(
+pub(crate) struct PgAuth(
     /// The pool used to query accounts and begin write transactions.
     pub(crate) PgPool,
 );
 
 /// Persists accounts and their default role in the same transaction.
-impl RegistrationStore for PgRegistration {
+impl RegistrationStore for PgAuth {
     /// Assigns an account UUID and reuses it for any permitted transaction retries.
     ///
     /// # Errors
@@ -54,7 +57,7 @@ impl RegistrationStore for PgRegistration {
 }
 
 /// Executes an individual registration transaction.
-impl PgRegistration {
+impl PgAuth {
     /// Insert and assign the default role before commit. A conflict returns no user.
     ///
     /// # Errors
@@ -68,11 +71,8 @@ impl PgRegistration {
         password_hash: &str,
         deadline: Instant,
     ) -> Result<Option<User>, AttemptError> {
-        let unavailable = || AttemptError::Rejected(WriteError::Unavailable);
-        let mut tx = timeout_at(deadline, self.0.begin())
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
+        let mut connection = acquire_write(&self.0, deadline).await?;
+        let mut tx = begin_write(&mut connection, deadline, "BEGIN").await?;
 
         let write = timeout_at(deadline, async {
             let Some(user) = users::insert(&mut tx, user_id, email, password_hash).await? else {
@@ -82,14 +82,15 @@ impl PgRegistration {
             Ok::<_, sqlx::Error>(Some(user))
         })
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(statement_timeout)?;
 
         finish_write(tx, write, deadline).await
     }
 }
 
 /// Reads the login credential snapshot from the users module.
-impl LoginStore for PgRegistration {
+impl LoginStore for PgAuth {
+    /// Read the normalized email credential and classify unavailable queries.
     async fn credentials(&self, email: &str) -> Result<Option<Credentials>, AuthError> {
         users::credentials(&self.0, email)
             .await
@@ -98,7 +99,8 @@ impl LoginStore for PgRegistration {
 }
 
 /// Checks current identity through the users module.
-impl IdentityStore for PgRegistration {
+impl IdentityStore for PgAuth {
+    /// Check that the active account still has the authenticated version.
     async fn is_current(&self, user_id: Uuid, auth_version: i64) -> Result<bool, AuthError> {
         users::is_current(&self.0, user_id, auth_version)
             .await
@@ -107,7 +109,7 @@ impl IdentityStore for PgRegistration {
 }
 
 /// Reads the account and its effective authorization in one PostgreSQL snapshot.
-impl MeStore for PgRegistration {
+impl MeStore for PgAuth {
     /// Read the authenticated account and its effective roles and permissions.
     async fn me(&self, user_id: Uuid, auth_version: i64) -> Result<Option<Me>, AuthError> {
         let row = observe_read(&self.0, "auth.me", async |connection| {
@@ -149,7 +151,8 @@ impl MeStore for PgRegistration {
 }
 
 /// Uses the users module to read and atomically replace the password.
-impl PasswordStore for PgRegistration {
+impl PasswordStore for PgAuth {
+    /// Read the credential only for an active account at the expected version.
     async fn active_password_hash(
         &self,
         user_id: Uuid,
@@ -160,6 +163,7 @@ impl PasswordStore for PgRegistration {
             .map_err(|_| AuthError::Unavailable)
     }
 
+    /// Commit the version-conditional update, retrying confirmed rollbacks within the deadline.
     async fn replace_password(
         &self,
         user_id: Uuid,
@@ -169,17 +173,14 @@ impl PasswordStore for PgRegistration {
     ) -> Result<bool, AuthError> {
         let deadline = Instant::from_std(deadline);
         retry_write("change_password", deadline, || async {
-            let unavailable = || AttemptError::Rejected(WriteError::Unavailable);
-            let mut tx = timeout_at(deadline, self.0.begin())
-                .await
-                .map_err(|_| unavailable())?
-                .map_err(|_| unavailable())?;
+            let mut connection = acquire_write(&self.0, deadline).await?;
+            let mut tx = begin_write(&mut connection, deadline, "BEGIN").await?;
             let write = timeout_at(
                 deadline,
                 users::replace_password(&mut tx, user_id, auth_version, password_hash),
             )
             .await
-            .map_err(|_| unavailable())?
+            .map_err(statement_timeout)?
             .map(|changed| changed.then_some(()));
             finish_write(tx, write, deadline).await
         })

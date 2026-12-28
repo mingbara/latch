@@ -6,7 +6,7 @@ use std::{
 };
 
 use axum::{
-    body::{HttpBody, to_bytes},
+    body::{Body, to_bytes},
     extract::{Request, State, rejection::JsonRejection},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
@@ -45,7 +45,23 @@ pub(crate) fn has_json_content_type(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// Check security headers and require JSON when a management operation carries a body.
+/// Require an empty body, including bodies streamed without a known length.
+///
+/// An explicit media type must still be JSON. Reading with a zero-byte limit
+/// rejects any non-empty data frame without accumulating payload bytes.
+pub(crate) async fn check_empty_body(request: Request) -> Result<Request, HttpError> {
+    let headers = request.headers();
+    if headers.contains_key(header::CONTENT_TYPE) && !has_json_content_type(headers) {
+        return Err(HttpError::UnsupportedMediaType);
+    }
+    let (parts, body) = request.into_parts();
+    to_bytes(body, 0)
+        .await
+        .map_err(|_| HttpError::InvalidFields)?;
+    Ok(Request::from_parts(parts, Body::empty()))
+}
+
+/// Check security headers, requiring an empty DELETE body or a JSON media type.
 pub(crate) async fn check_management_headers(
     State(origin): State<Arc<str>>,
     request: Request,
@@ -53,27 +69,17 @@ pub(crate) async fn check_management_headers(
 ) -> Result<Response, HttpError> {
     let headers = request.headers();
     check_origin(headers, &origin)?;
-    let bodyless_delete = request.method() == Method::DELETE
-        && request.body().is_end_stream()
-        && !headers.contains_key(header::CONTENT_TYPE);
-    if !bodyless_delete && !has_json_content_type(headers) {
-        return Err(HttpError::UnsupportedMediaType);
+    if request.method() == Method::DELETE {
+        return Ok(next.run(check_empty_body(request).await?).await);
     }
-    if request.method() == Method::DELETE && !request.body().is_end_stream() {
-        let (parts, body) = request.into_parts();
-        let empty = to_bytes(body, 0).await.is_ok();
-        if !empty {
-            return Err(HttpError::InvalidFields);
-        }
-        return Ok(next
-            .run(Request::from_parts(parts, axum::body::Body::empty()))
-            .await);
+    if !has_json_content_type(headers) {
+        return Err(HttpError::UnsupportedMediaType);
     }
     Ok(next.run(request).await)
 }
 
 /// Read a header only when exactly one valid text value is present.
-fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+pub(crate) fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let values = headers.get_all(name);
     let mut values = values.iter();
     let value = values.next()?.to_str().ok()?;

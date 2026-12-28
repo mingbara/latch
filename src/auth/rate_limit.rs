@@ -1,7 +1,7 @@
 //! Bounded, process-local credential rate limiting.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::Hash,
     net::IpAddr,
     sync::{Arc, Mutex},
@@ -18,7 +18,9 @@ const WINDOW: Duration = Duration::from_secs(60);
 /// Shared login and registration attempt budgets.
 #[derive(Clone)]
 pub(crate) struct AuthLimits {
-    /// Tracks all credential submission attempts by the socket peer IP.
+    /// Exact direct peers trusted to supply an overwritten client IP.
+    trusted_proxy_ips: Arc<HashSet<IpAddr>>,
+    /// Tracks all credential submission attempts by the resolved client IP.
     by_ip: Arc<Mutex<Windows<Option<IpAddr>>>>,
     /// Tracks login attempts by normalized email.
     by_email: Arc<Mutex<Windows<String>>>,
@@ -26,15 +28,21 @@ pub(crate) struct AuthLimits {
 
 /// Applies the process-local budgets without awaiting under a lock.
 impl AuthLimits {
-    /// Build the attempt counters with their default limits.
-    pub(crate) fn new() -> Self {
+    /// Build the attempt counters with default limits and the given trusted peers.
+    pub(crate) fn new(trusted_proxy_ips: HashSet<IpAddr>) -> Self {
         Self {
+            trusted_proxy_ips: Arc::new(trusted_proxy_ips),
             by_ip: Arc::new(Mutex::new(Windows::new(30))),
             by_email: Arc::new(Mutex::new(Windows::new(10))),
         }
     }
 
-    /// Count a registration or login request against its direct peer.
+    /// Check whether this direct socket peer is authorized to supply the client IP.
+    pub(super) fn trusts_proxy(&self, peer: IpAddr) -> bool {
+        self.trusted_proxy_ips.contains(&peer)
+    }
+
+    /// Count a registration or login request against its resolved address.
     ///
     /// In-process callers without connection metadata share a single budget.
     pub(super) fn ip(&self, ip: Option<IpAddr>) -> Result<(), HttpError> {
@@ -120,9 +128,7 @@ impl<K: Eq + Hash> Windows<K> {
                 self.prune(now);
             }
             if self.entries.len() == MAX_KEYS {
-                return Err(retry_after(self.next_expiry.map_or(WINDOW, |deadline| {
-                    deadline.saturating_duration_since(now)
-                })));
+                return Err(HttpError::CapacityUnavailable);
             }
         }
         let deadline = now + WINDOW;
@@ -174,7 +180,7 @@ mod tests {
         }
         assert!(matches!(
             windows.attempt(MAX_KEYS, start),
-            Err(HttpError::RateLimited(60))
+            Err(HttpError::CapacityUnavailable)
         ));
         assert!(matches!(
             windows.attempt(0, start),

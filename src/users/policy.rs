@@ -1,7 +1,7 @@
 //! Pure account activity decisions under the administrator lock.
 
 use super::model::SetStatus;
-use crate::roles::{AdminFacts, ManagementError, assignment::protect_active_admin};
+use crate::roles::{AdminFacts, ManagementError, protect_active_admin};
 
 /// Decide whether the activity flag changes and reject protected transitions.
 pub(super) fn status_changes(

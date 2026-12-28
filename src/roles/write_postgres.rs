@@ -5,11 +5,8 @@ use std::time::Instant;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::permissions::{ROLES_CREATE, ROLES_DELETE, ROLES_UPDATE};
-
 use super::{
-    ManagementError,
-    management::{self, Mutation},
+    ManagementDecision, ManagementError, ManagementOperation, management,
     model::{NewRole, Role, RoleChange, RolePatch, RoleWrite, RoleWriteResult},
     policy,
     service::RoleManagement,
@@ -31,30 +28,29 @@ impl RoleManagement for PgRoleManagement {
         command: RoleWrite,
         deadline: Instant,
     ) -> Result<Option<Role>, ManagementError> {
-        let (operation, target, permission) = match &command {
-            RoleWrite::Create(role) => ("create_role", role.id, ROLES_CREATE),
-            RoleWrite::Update(role) => ("update_role", role.id, ROLES_UPDATE),
-            RoleWrite::Delete(id) => ("delete_role", *id, ROLES_DELETE),
+        let (operation, target) = match &command {
+            RoleWrite::Create(role) => (ManagementOperation::CreateRole, role.id),
+            RoleWrite::Update(role) => (ManagementOperation::UpdateRole, role.id),
+            RoleWrite::Delete(id) => (ManagementOperation::DeleteRole, *id),
             RoleWrite::ReplacePermissions { id, .. } => {
-                ("replace_role_permissions", *id, ROLES_UPDATE)
+                (ManagementOperation::ReplaceRolePermissions, *id)
             }
         };
         let result = management::run(
             &self.0,
             operation,
             actor,
-            permission,
             deadline,
             &command,
             |connection, command| Box::pin(apply(connection, command)),
         )
         .await?;
         if let Some(change) = result.value.change {
-            let span = tracing::info_span!("role_management_commit", operation, actor_id = %actor, target_id = %target);
+            let span = tracing::info_span!("role_management_commit", operation = operation.name(), actor_id = %actor, target_id = %target);
             let _guard = span.enter();
             match change {
                 RoleChange::Created | RoleChange::Deleted => tracing::info!(
-                    operation,
+                    operation = operation.name(),
                     outcome = "committed",
                     "role management change committed"
                 ),
@@ -62,14 +58,14 @@ impl RoleManagement for PgRoleManagement {
                     name_changed,
                     description_changed,
                 } => tracing::info!(
-                    operation,
+                    operation = operation.name(),
                     outcome = "committed",
                     name_changed,
                     description_changed,
                     "role metadata updated"
                 ),
                 RoleChange::Permissions { added, removed } => tracing::info!(
-                    operation,
+                    operation = operation.name(),
                     outcome = "committed",
                     ?added,
                     ?removed,
@@ -85,7 +81,7 @@ impl RoleManagement for PgRoleManagement {
 type RoleRow = (Uuid, String, Option<String>);
 
 /// The physical result of a role mutation or its domain rejection.
-type WriteResult = Result<Result<Mutation<RoleWriteResult>, ManagementError>, sqlx::Error>;
+type WriteResult = Result<ManagementDecision<RoleWriteResult>, sqlx::Error>;
 
 /// Apply a validated command on the transaction after authorization.
 async fn apply(connection: &mut PgConnection, command: &RoleWrite) -> WriteResult {
@@ -95,7 +91,7 @@ async fn apply(connection: &mut PgConnection, command: &RoleWrite) -> WriteResul
         RoleWrite::Delete(id) | RoleWrite::ReplacePermissions { id, .. } => *id,
     };
     if let Err(error) = policy::ensure_custom_role(id) {
-        return Ok(Err(error));
+        return Ok(ManagementDecision::Rejected(error));
     }
     let Some(current) = sqlx::query_as::<_, RoleRow>(
         "SELECT id, name, description FROM roles WHERE id = $1 FOR UPDATE",
@@ -104,7 +100,7 @@ async fn apply(connection: &mut PgConnection, command: &RoleWrite) -> WriteResul
     .fetch_optional(&mut *connection)
     .await?
     else {
-        return Ok(Err(ManagementError::NotFound));
+        return Ok(ManagementDecision::Rejected(ManagementError::NotFound));
     };
 
     match command {
@@ -138,7 +134,10 @@ async fn update(connection: &mut PgConnection, patch: &RolePatch, current: RoleR
     let name_changed = name != current.1;
     let description_changed = description != &current.2;
     if !name_changed && !description_changed {
-        return written(Some(public_role(current)), None);
+        return Ok(ManagementDecision::Unchanged(RoleWriteResult {
+            role: Some(public_role(current)),
+            change: None,
+        }));
     }
     let row = sqlx::query_as(
         "UPDATE roles SET name = $2, description = $3, updated_at = statement_timestamp()
@@ -165,10 +164,10 @@ async fn delete(connection: &mut PgConnection, id: Uuid) -> WriteResult {
         .execute(connection)
         .await;
     match result {
-        Ok(result) if result.rows_affected() == 1 => written(None, Some(RoleChange::Deleted)),
+        Ok(result) if result.rows_affected() == 1 => written(None, RoleChange::Deleted),
         Ok(_) => Err(sqlx::Error::RowNotFound),
         Err(error) if constraint(&error, "user_roles_role_id_fkey") => {
-            Ok(Err(ManagementError::Conflict))
+            Ok(ManagementDecision::Rejected(ManagementError::Conflict))
         }
         Err(error) => Err(error),
     }
@@ -181,10 +180,10 @@ async fn replace_permissions(connection: &mut PgConnection, id: Uuid, ids: &[Uui
         .fetch_all(&mut *connection)
         .await?;
     if names.len() != ids.len() {
-        return Ok(Err(ManagementError::Invalid));
+        return Ok(ManagementDecision::Rejected(ManagementError::Invalid));
     }
     if let Err(error) = policy::ensure_delegable(&names) {
-        return Ok(Err(error));
+        return Ok(ManagementDecision::Rejected(error));
     }
 
     let current: Vec<Uuid> = sqlx::query_scalar(
@@ -194,7 +193,10 @@ async fn replace_permissions(connection: &mut PgConnection, id: Uuid, ids: &[Uui
     .fetch_all(&mut *connection)
     .await?;
     if current == ids {
-        return written(None, None);
+        return Ok(ManagementDecision::Unchanged(RoleWriteResult {
+            role: None,
+            change: None,
+        }));
     }
 
     let deleted = sqlx::query("DELETE FROM role_permissions WHERE role_id = $1")
@@ -230,25 +232,25 @@ async fn replace_permissions(connection: &mut PgConnection, id: Uuid, ids: &[Uui
         .copied()
         .filter(|id| ids.binary_search(id).is_err())
         .collect();
-    written(None, Some(RoleChange::Permissions { added, removed }))
+    written(None, RoleChange::Permissions { added, removed })
 }
 
 /// Translate an affected role row or known name collision.
 fn role_result(row: Result<RoleRow, sqlx::Error>, change: RoleChange) -> WriteResult {
     match row {
-        Ok(row) => written(Some(public_role(row)), Some(change)),
+        Ok(row) => written(Some(public_role(row)), change),
         Err(error) if constraint(&error, "roles_name_lower_key") => {
-            Ok(Err(ManagementError::Conflict))
+            Ok(ManagementDecision::Rejected(ManagementError::Conflict))
         }
         Err(error) => Err(error),
     }
 }
 
 /// Carry the projection and audit difference through the commit boundary.
-fn written(role: Option<Role>, change: Option<RoleChange>) -> WriteResult {
-    Ok(Ok(Mutation {
-        changed: change.is_some(),
-        value: RoleWriteResult { role, change },
+fn written(role: Option<Role>, change: RoleChange) -> WriteResult {
+    Ok(ManagementDecision::Changed(RoleWriteResult {
+        role,
+        change: Some(change),
     }))
 }
 

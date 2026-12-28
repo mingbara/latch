@@ -6,12 +6,13 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::{
-    ADMIN_ROLE_ID, AdminFacts, ManagementError, assignment,
+    ADMIN_ROLE_ID, AdminFacts, ManagementDecision, ManagementError, ManagementOperation,
+    assignment,
     assignment_service::UserRoleStore,
-    management::{self, Mutation},
+    management,
     model::{AssignmentDifference, ReplaceUserRoles},
 };
-use crate::{permissions, users};
+use crate::users;
 
 /// Primary database adapter for administrator role replacement.
 #[derive(Clone)]
@@ -22,24 +23,19 @@ pub(crate) struct PgUserRoles(
 
 /// Validates all role IDs and audits only committed changes.
 impl UserRoleStore for PgUserRoles {
-    /// Normalize the replacement before opening the transaction.
+    /// Recheck authorization and apply the normalized replacement in one transaction.
     async fn replace_roles(
         &self,
-        actor: Uuid,
-        target: Uuid,
-        role_ids: Vec<Uuid>,
+        command: ReplaceUserRoles,
         deadline: Instant,
     ) -> Result<(), ManagementError> {
-        let command = ReplaceUserRoles {
-            actor,
-            target,
-            desired: assignment::normalize(role_ids),
-        };
+        let actor = command.actor;
+        let target = command.target;
+        let operation = ManagementOperation::ReplaceUserRoles;
         let outcome = management::run(
             &self.0,
-            "replace_user_roles",
+            operation,
             actor,
-            permissions::USERS_ASSIGN_ROLES,
             deadline,
             &command,
             |connection, command| Box::pin(apply_roles(connection, command)),
@@ -48,7 +44,7 @@ impl UserRoleStore for PgUserRoles {
         if outcome.changed {
             let AssignmentDifference { added, removed } = outcome.value;
             tracing::info!(
-                operation = "replace_user_roles",
+                operation = operation.name(),
                 outcome = "committed",
                 actor_id = %actor,
                 target_id = %target,
@@ -87,11 +83,11 @@ pub(crate) async fn admin_facts(
 async fn apply_roles(
     connection: &mut PgConnection,
     command: &ReplaceUserRoles,
-) -> Result<Result<Mutation<AssignmentDifference>, ManagementError>, sqlx::Error> {
+) -> Result<ManagementDecision<AssignmentDifference>, sqlx::Error> {
     let target = command.target;
-    let desired = &command.desired;
+    let desired = command.desired();
     let Some(target_active) = users::lock_activity(connection, target).await? else {
-        return Ok(Err(ManagementError::NotFound));
+        return Ok(ManagementDecision::Rejected(ManagementError::NotFound));
     };
     let desired_ids: Vec<_> = desired.iter().copied().collect();
     let all_exist: bool = sqlx::query_scalar(
@@ -101,7 +97,7 @@ async fn apply_roles(
     .fetch_one(&mut *connection)
     .await?;
     if !all_exist {
-        return Ok(Err(ManagementError::Invalid));
+        return Ok(ManagementDecision::Rejected(ManagementError::Invalid));
     }
 
     let previous: BTreeSet<_> =
@@ -121,21 +117,20 @@ async fn apply_roles(
         &facts,
     ) {
         Ok(false) => {
-            return Ok(Ok(Mutation {
-                changed: false,
-                value: AssignmentDifference::default(),
-            }));
+            return Ok(ManagementDecision::Unchanged(
+                AssignmentDifference::default(),
+            ));
         }
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return Ok(ManagementDecision::Rejected(error)),
         Ok(true) => {}
     }
 
     let added: Vec<_> = desired.difference(&previous).copied().collect();
     let removed: Vec<_> = previous.difference(desired).copied().collect();
     apply_difference(connection, target, &added, &removed).await?;
-    Ok(Ok(Mutation {
-        changed: true,
-        value: AssignmentDifference { added, removed },
+    Ok(ManagementDecision::Changed(AssignmentDifference {
+        added,
+        removed,
     }))
 }
 

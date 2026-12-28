@@ -38,7 +38,7 @@ pub async fn serve(config: Config) -> Result<(), ServerError> {
         .options([("statement_timeout", "3s"), ("lock_timeout", "1s")]);
     let pool = database::connect(options).await?;
     let sessions = auth::Sessions::new(pool.clone(), secure);
-    let limits = auth::AuthLimits::new();
+    let limits = auth::AuthLimits::new(config.trusted_proxy_ips);
     let http = router::build_router(
         pool.clone(),
         &config.origin,

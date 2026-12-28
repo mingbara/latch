@@ -2,36 +2,37 @@
 
 use std::{future::Future, pin::Pin, time::Instant};
 
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool};
 use tokio::time::timeout_at;
 use uuid::Uuid;
 
-use crate::database::write::{AttemptError, WriteError, commit_write, retry_write, rollback_write};
+use crate::database::write::{
+    WriteError, acquire_write, begin_write, cancel_write, commit_write, retry_write,
+    rollback_write, statement_timeout,
+};
 
-pub(crate) use super::model::Mutation;
-use super::{ADMIN_ROLE_ID, ManagementError, postgres::lock_admin};
+use super::{
+    ADMIN_ROLE_ID, ManagementDecision, ManagementError, ManagementOperation, Mutation,
+    postgres::lock_admin,
+};
 
 /// The SQL and policy result returned by a management write within a transaction.
-pub(crate) type ManagementFuture<'a, T> = Pin<
-    Box<dyn Future<Output = Result<Result<Mutation<T>, ManagementError>, sqlx::Error>> + Send + 'a>,
->;
+pub(crate) type ManagementFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<ManagementDecision<T>, sqlx::Error>> + Send + 'a>>;
 
 /// Lock the built-in Admin role and check that the actor retains the required grant.
 ///
-/// The transaction must not have read or locked any data yet. The fresh
+/// The connection must be in a READ COMMITTED transaction. The fresh
 /// READ COMMITTED snapshot after the row lock includes earlier management writes.
 ///
 /// # Errors
 ///
-/// Propagates database failures when establishing isolation, locking, or authorizing.
-pub(crate) async fn lock_and_authorize(
-    tx: &mut Transaction<'_, Postgres>,
+/// Propagates database failures when locking or authorizing.
+async fn lock_and_authorize(
+    tx: &mut PgConnection,
     actor: Uuid,
     permission: &'static str,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut **tx)
-        .await?;
     lock_admin(tx).await?;
     let allowed = sqlx::query_scalar(
         "SELECT EXISTS (
@@ -45,7 +46,7 @@ pub(crate) async fn lock_and_authorize(
     .bind(actor)
     .bind(ADMIN_ROLE_ID)
     .bind(permission)
-    .fetch_one(&mut **tx)
+    .fetch_one(tx)
     .await?;
     tracing::info!(
         operation = "authorize_management",
@@ -69,39 +70,47 @@ pub(crate) async fn lock_and_authorize(
 /// unconfirmed commit which is never automatically retried.
 pub(crate) async fn run<C: Sync, T>(
     pool: &PgPool,
-    operation: &'static str,
+    operation: ManagementOperation,
     actor: Uuid,
-    permission: &'static str,
     deadline: Instant,
     command: &C,
     apply: impl for<'a> Fn(&'a mut PgConnection, &'a C) -> ManagementFuture<'a, T>,
 ) -> Result<Mutation<T>, ManagementError> {
     let deadline = deadline.into();
-    retry_write(operation, deadline, || async {
-        let unavailable = || AttemptError::Rejected(WriteError::Unavailable);
-        let mut tx = timeout_at(deadline, pool.begin())
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
+    retry_write(operation.name(), deadline, || async {
+        let mut connection = acquire_write(pool, deadline).await?;
+        let mut tx = begin_write(
+            &mut connection,
+            deadline,
+            "BEGIN ISOLATION LEVEL READ COMMITTED",
+        )
+        .await?;
         let result = timeout_at(deadline, async {
-            if !lock_and_authorize(&mut tx, actor, permission).await? {
-                return Ok(Err(ManagementError::Forbidden));
+            if !lock_and_authorize(&mut tx, actor, operation.permission()).await? {
+                return Ok(ManagementDecision::Rejected(ManagementError::Forbidden));
             }
             apply(&mut tx, command).await
         })
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(statement_timeout)?;
         match result {
-            Ok(Ok(mutation)) if mutation.changed => {
+            Ok(ManagementDecision::Changed(value)) => {
                 commit_write(tx, deadline).await?;
-                Ok(Ok(mutation))
+                Ok(Ok(Mutation {
+                    value,
+                    changed: true,
+                }))
             }
-            Ok(outcome) => {
-                timeout_at(deadline, tx.rollback())
-                    .await
-                    .map_err(|_| unavailable())?
-                    .map_err(|_| unavailable())?;
-                Ok(outcome)
+            Ok(ManagementDecision::Unchanged(value)) => {
+                cancel_write(tx, deadline).await?;
+                Ok(Ok(Mutation {
+                    value,
+                    changed: false,
+                }))
+            }
+            Ok(ManagementDecision::Rejected(error)) => {
+                cancel_write(tx, deadline).await?;
+                Ok(Err(error))
             }
             Err(error) => Err(rollback_write(tx, &error, deadline).await),
         }

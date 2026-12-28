@@ -23,7 +23,7 @@ use crate::{
     pagination::{PageResponse, PaginationQuery},
     query::PageWindow,
     request::{RequestDeadline, TRANSACTION_RESPONSE_MARGIN, json_error},
-    roles::assignment_service::UserRoleStore,
+    roles::{UserRoleStore, replace_user_roles},
 };
 
 /// Return one validated page after the route has checked users.read.
@@ -83,13 +83,13 @@ pub(crate) async fn replace_roles<S: UserRoleStore>(
 ) -> Result<StatusCode, HttpError> {
     let Path(target) = path.map_err(|_| HttpError::InvalidFields)?;
     let Json(RolesRequest::Object { role_ids }) = json.map_err(json_error)?;
-    store
-        .replace_roles(
-            actor.id(),
-            target,
-            role_ids,
-            deadline.0 - TRANSACTION_RESPONSE_MARGIN,
-        )
-        .await?;
+    replace_user_roles(
+        &store,
+        actor.id(),
+        target,
+        role_ids,
+        deadline.0 - TRANSACTION_RESPONSE_MARGIN,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }

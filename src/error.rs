@@ -32,6 +32,8 @@ pub(crate) enum HttpError {
     RequestTimeout,
     /// The request body could not be read as well-formed JSON.
     InvalidJson,
+    /// A trusted proxy did not supply exactly one valid client IP.
+    InvalidClientIp,
     /// The JSON payload did not match the expected fields.
     InvalidFields,
     /// The email did not meet the address format rules.
@@ -48,7 +50,7 @@ pub(crate) enum HttpError {
     EmailConflict,
     /// A database commit was attempted but could not be confirmed.
     OutcomeUnknown,
-    /// All password hashing slots are in use.
+    /// A bounded resource for authentication attempts is exhausted.
     CapacityUnavailable,
     /// An internal operation failed unexpectedly.
     Internal,
@@ -70,6 +72,7 @@ impl HttpError {
             Self::DatabaseUnavailable => "database_unavailable",
             Self::RequestTimeout => "request_timeout",
             Self::InvalidJson => "invalid_json",
+            Self::InvalidClientIp => "invalid_client_ip",
             Self::InvalidFields => "invalid_fields",
             Self::InvalidEmail => "invalid_email",
             Self::InvalidPassword => "invalid_password",
@@ -100,6 +103,7 @@ impl IntoResponse for HttpError {
             Self::DatabaseUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "Database unavailable"),
             Self::RequestTimeout => (StatusCode::SERVICE_UNAVAILABLE, "Request timed out"),
             Self::InvalidJson => (StatusCode::BAD_REQUEST, "Malformed JSON"),
+            Self::InvalidClientIp => (StatusCode::BAD_REQUEST, "Invalid client IP"),
             Self::InvalidFields => (StatusCode::UNPROCESSABLE_ENTITY, "Invalid request fields"),
             Self::InvalidEmail => (StatusCode::UNPROCESSABLE_ENTITY, "Invalid email"),
             Self::InvalidPassword => (

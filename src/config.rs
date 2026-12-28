@@ -3,7 +3,11 @@
 //! Database connection options are parsed separately so the migration command
 //! can run with only its PostgreSQL credentials.
 
-use std::{env, net::SocketAddr};
+use std::{
+    collections::HashSet,
+    env,
+    net::{IpAddr, SocketAddr},
+};
 
 use sqlx::postgres::PgConnectOptions;
 use thiserror::Error;
@@ -40,6 +44,8 @@ pub struct Config {
     cookie_secure: bool,
     /// Maximum number of blocking password hash tasks.
     pub(crate) hash_concurrency: usize,
+    /// Exact socket peer addresses allowed to supply an overwritten client IP.
+    pub(crate) trusted_proxy_ips: HashSet<IpAddr>,
 }
 
 /// Invalid or missing startup settings.
@@ -69,6 +75,9 @@ pub enum ConfigError {
     /// The hash concurrency is not an integer in the inclusive range 1 to 32.
     #[error("HASH_CONCURRENCY must be an integer from 1 to 32")]
     InvalidHashConcurrency,
+    /// The trusted proxy list contains a value other than a plain IP address.
+    #[error("TRUSTED_PROXY_IPS must contain comma-separated IP addresses")]
+    InvalidTrustedProxyIps,
     /// An HTTP origin or an insecure cookie setting was used outside loopback development.
     #[error("HTTP origins and insecure cookies require development mode and a loopback origin")]
     InsecureSettings,
@@ -81,7 +90,7 @@ impl Config {
     /// `DATABASE_URL` and `APP_ORIGIN` are required. Defaults use production
     /// mode, secure cookies, `127.0.0.1:3000`, and two concurrent password hashes.
     /// HTTP origins and insecure cookies require explicit development mode and a
-    /// loopback origin.
+    /// loopback origin. The trusted proxy list defaults to empty.
     ///
     /// # Errors
     ///
@@ -95,6 +104,8 @@ impl Config {
         let cookie_secure = optional_env("COOKIE_SECURE", ConfigError::InvalidCookieSecure)?;
         let hash_concurrency =
             optional_env("HASH_CONCURRENCY", ConfigError::InvalidHashConcurrency)?;
+        let trusted_proxy_ips =
+            optional_env("TRUSTED_PROXY_IPS", ConfigError::InvalidTrustedProxyIps)?;
         Self::parse(
             database,
             bind_addr.as_deref(),
@@ -102,6 +113,7 @@ impl Config {
             origin.as_deref(),
             cookie_secure.as_deref(),
             hash_concurrency.as_deref(),
+            trusted_proxy_ips.as_deref(),
         )
     }
 
@@ -123,6 +135,7 @@ impl Config {
         origin: Option<&str>,
         cookie_secure: Option<&str>,
         hash_concurrency: Option<&str>,
+        trusted_proxy_ips: Option<&str>,
     ) -> Result<Self, ConfigError> {
         let bind_addr = match bind_addr {
             Some(value) => value.parse().map_err(|_| ConfigError::InvalidBindAddr)?,
@@ -163,8 +176,26 @@ impl Config {
             origin: origin.to_owned(),
             cookie_secure,
             hash_concurrency: parse_hash_concurrency(hash_concurrency)?,
+            trusted_proxy_ips: parse_trusted_proxy_ips(trusted_proxy_ips)?,
         })
     }
+}
+
+/// Parse exact IPv4 and IPv6 addresses, treating a blank value as an empty list.
+fn parse_trusted_proxy_ips(value: Option<&str>) -> Result<HashSet<IpAddr>, ConfigError> {
+    let value = value.unwrap_or_default().trim();
+    if value.is_empty() {
+        return Ok(HashSet::new());
+    }
+    value
+        .split(',')
+        .map(|address| {
+            address
+                .trim()
+                .parse()
+                .map_err(|_| ConfigError::InvalidTrustedProxyIps)
+        })
+        .collect()
 }
 
 /// Parse a hash concurrency limit between 1 and 32, or use the default.
@@ -230,7 +261,30 @@ mod tests {
             origin,
             cookie_secure,
             None,
+            None,
         )
+    }
+
+    #[test]
+    fn accepts_exact_proxy_addresses_and_defaults_to_trusting_none() -> Result<(), ConfigError> {
+        assert!(parse_trusted_proxy_ips(None)?.is_empty());
+        assert!(parse_trusted_proxy_ips(Some(" "))?.is_empty());
+        let proxies = parse_trusted_proxy_ips(Some("192.0.2.10, 2001:db8::1"))?;
+        assert_eq!(proxies.len(), 2);
+        assert!(proxies.contains(&"192.0.2.10".parse::<IpAddr>().unwrap()));
+        assert!(proxies.contains(&"2001:db8::1".parse::<IpAddr>().unwrap()));
+        for value in [
+            "192.0.2.0/24",
+            "proxy.example.test",
+            "192.0.2.10:80",
+            "192.0.2.10,",
+        ] {
+            assert!(matches!(
+                parse_trusted_proxy_ips(Some(value)),
+                Err(ConfigError::InvalidTrustedProxyIps)
+            ));
+        }
+        Ok(())
     }
 
     #[test]

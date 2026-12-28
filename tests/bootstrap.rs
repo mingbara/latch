@@ -21,9 +21,19 @@ fn command() -> Command {
 
 /// Invokes the binary with the fixture database and one target UUID.
 async fn run(database_url: &str, target: Uuid) -> std::io::Result<Output> {
+    run_with_log_filter(database_url, target, "trace").await
+}
+
+/// Invokes the binary with an explicit tracing filter.
+async fn run_with_log_filter(
+    database_url: &str,
+    target: Uuid,
+    log_filter: &str,
+) -> std::io::Result<Output> {
     let mut command = command();
     command
         .env("DATABASE_URL", database_url)
+        .env("RUST_LOG", log_filter)
         .arg(target.to_string());
     tokio::task::spawn_blocking(move || command.output()).await?
 }
@@ -119,10 +129,15 @@ async fn bootstrap_rejects_ineligible_accounts_and_preserves_existing_roles() ->
             .execute(&pool)
             .await?;
         assert_rejected(run(url.as_str(), inactive).await?, "inactive");
-        assert!(run(url.as_str(), target).await?.status.success());
-        let repeat = run(url.as_str(), target).await?;
+        let promoted = run_with_log_filter(url.as_str(), target, "off").await?;
+        assert!(promoted.status.success());
+        assert_eq!(promoted.stdout, b"Administrator assigned.\n");
+        let repeat = run_with_log_filter(url.as_str(), target, "off").await?;
         assert!(repeat.status.success());
-        assert!(String::from_utf8_lossy(&repeat.stdout).contains("already an administrator"));
+        assert_eq!(
+            repeat.stdout,
+            b"The target user is already an administrator.\n"
+        );
         assert_rejected(
             run(url.as_str(), other).await?,
             "another active administrator",

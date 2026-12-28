@@ -19,8 +19,8 @@ cargo doc --no-deps --document-private-items --open
 | 伺服器如何接收第一個請求？ | 從 [app::serve](src/app.rs) 看依賴組裝，再看 [路由與權限](src/app/router.rs) 和 [啟動與關閉](src/app/server.rs) |
 | 請求逾時和快取標頭在哪裡處理？ | [請求中介層](src/app/middleware.rs) 設定期限與回應標頭，Handler 透過 [RequestDeadline](src/request.rs) 取得同一個期限 |
 | 請求如何變成合法的註冊資料？ | `auth::http::register` → `RegistrationRequest` → `Registration::new` → `auth::policy` |
-| 誰負責雜湊密碼和寫入帳號？ | `auth::service::register` → `PasswordHasher::hash` → `RegistrationStore` |
-| 帳號和角色如何一起提交？ | `PgRegistration::register_once` → `users::postgres::insert` → `roles::postgres::assign_default_role` |
+| 誰負責雜湊密碼和寫入帳號？ | `auth::service::register` → `PasswordHasher` → `RegistrationStore` |
+| 帳號和角色如何一起提交？ | `PgAuth::register_once` → `users::postgres::insert` → `roles::postgres::assign_default_role` |
 | 哪些資料與錯誤會回到用戶端？ | `User` → `UserResponse`，以及 `RegistrationError` → `HttpError` 的 `From` 實作 |
 
 ## 用 Docker Compose 啟動
@@ -81,7 +81,15 @@ rm -f "$jar"
 
 登入與 `GET /auth/me` 回傳公開帳號欄位及當下的角色和權限名稱。Session 閒置滿 24 小時或登入滿 7 天即失效。登出只影響目前裝置。已登入時可用相同標頭及 Cookie 呼叫 `PUT /auth/password`，傳入 `current_password` 與 `new_password`。成功回傳 204，所有裝置都要重新登入。
 
-註冊與登入共用每個來源 IP 每分鐘 30 次的額度，登入另限制每個正規化信箱每分鐘 10 次。收到 429 時依 `Retry-After` 等待。限流以單一程序為單位，來源取自直接連線的位址。經反向代理時，同一代理後的用戶會共用 IP 額度。
+`POST /auth/logout` 與 `DELETE /roles/{id}` 必須送空內容。可省略 Content-Type，若提供則限 application/json。即使只有 `{}` 也會收到 422，不會撤銷 Session 或刪除角色。
+
+### 反向代理與登入限流
+
+註冊與登入共用每個來源 IP 每分鐘 30 次的額度，登入另限制每個正規化信箱每分鐘 10 次。收到 429 時依 `Retry-After` 等待。每個程序分別追蹤最多 4096 個 IP 和 4096 個信箱。所有位置均被使用時，新鍵回 503，已有鍵保留原額度。
+
+`TRUSTED_PROXY_IPS` 預設留空，此時只採用 TCP 直接連線位址，忽略轉送標頭。部署反向代理時，將它設為 API 實際看到的代理 IP，以逗號分隔，例如 `TRUSTED_PROXY_IPS=192.0.2.10,2001:db8::10`。只接受完整 IP，不接受主機名稱、連接埠或 CIDR。修改後需重啟。
+
+受信任的代理必須移除客戶端傳入的 `X-Real-IP`，再以代理確認的來源 IP **覆寫**。請確保只有指定代理能從受信位址連入 API，避免將共用 NAT 出口列為代理。受信代理的註冊和登入請求若缺少此標頭、重複提供或值不是單一 IP，會收到 400 `invalid_client_ip`。應用不解析 `X-Forwarded-For` 代理鏈。
 
 ## 用請求識別碼排查延遲
 
@@ -97,6 +105,17 @@ rm -f "$jar"
 | `connection`、`decode`、`sql_error` | 連線故障、欄位解碼失敗、其他資料庫錯誤 |
 
 登入或註冊變慢時，查看 `verify_password` 或 `hash_password`。工作開始時的 `in_flight` 包含已取得名額的排隊和執行中工作，`concurrency_limit` 是程序上限。`queue_duration_ms` 計算送出工作到 blocking worker 開始執行的時間。名額用盡時立即拒絕，記錄 `capacity_unavailable`。
+
+| 想排查的階段 | 日誌中的 operation 與欄位 |
+|---|---|
+| Session 儲存 | `session.create`、`session.load`、`session.delete` 的 `duration_ms` 包含取連線。儲存套件只提供編碼、解碼或後端錯誤分類 |
+| Session 續期 | `session.renew` 的 `pool_wait_ms`、`query_ms` 分別計算取連線與條件更新 |
+| 寫入交易 | `database.write_acquire` 和 `database.write_begin` 的 `duration_ms` 分別計算取連線與開始交易，`database.admin_lock` 的 `lock_wait_ms` 包含鎖定查詢往返 |
+| 寫入錯誤 | `database.write_step` 的 `phase` 與 `error_code` 協助區分故障位置。重試次數與提交結果以該用例的交易事件為準 |
+
+背景工作每輪間隔 60 秒，最多清理四批，每批 500 筆，整輪共用 5 秒預算。依 `session_cleanup` 的 `run_id` 查詢已確認移除的 `removed`、完成的 `batches` 與總耗時。若 `backlog=present`，觀察 `oldest_expired_age_secs` 是否持續增加。鎖定中的過期列會跳過並保留到後續輪次。Session 驗證不依賴背景清理。
+
+伺服器和管理命令以背景執行緒寫入 stdout，佇列可容納 1,024 筆。佇列已滿或寫入失敗時會捨棄事件，恢復輸出後以 `operation=log_output`、`dropped_events` 回報遺失筆數。程序關閉時最多等待 250 毫秒排空日誌。**管理稽核紀錄也可能遺失**，尤其在持續阻塞直到關閉時，連遺失筆數都可能無法輸出。部署時請監控輸出管道與遺失計數，限制日誌存取與保留期限。若需逐筆保證稽核可追溯，單靠 stdout 無法滿足此要求。
 
 ## 執行測試
 
@@ -134,6 +153,8 @@ cargo run --locked --bin server
 ```bash
 cargo run --locked --bin server -- --migrate
 ```
+
+此次升級也要執行上述命令。它在 Session 表建立後補上 `tower_sessions.latch_session_expiry_idx`，供過期清理使用。已有大量 Session 時，請在維護時段執行，或先由資料表擁有者在交易外執行 `CREATE INDEX CONCURRENTLY IF NOT EXISTS latch_session_expiry_idx ON tower_sessions.session (expiry_date)`，避免長時間阻擋 Session 寫入。
 
 若需要單獨操作業務 migration，可安裝相同版本的 SQLx CLI。下列指令只處理業務表，仍須執行上述初始化命令建立 Session 表。
 

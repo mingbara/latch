@@ -1,10 +1,13 @@
-//! Structured diagnostics for pooled PostgreSQL reads.
+//! Structured diagnostics for pooled PostgreSQL queries.
 
 use std::time::Instant;
 
 use sqlx::{PgConnection, PgPool};
 
-/// Acquire one connection and measure a single statement or read transaction.
+/// Observe a pooled read using the shared query diagnostics.
+pub(crate) use observe_query as observe_read;
+
+/// Acquire one connection and measure a single statement or transaction.
 ///
 /// The callback controls any transaction and returns its original `SQLx` result.
 /// Pool acquisition and callback durations are recorded in fractional milliseconds.
@@ -14,10 +17,10 @@ use sqlx::{PgConnection, PgPool};
 /// # Errors
 ///
 /// Propagates the original pool acquisition or callback error.
-pub(crate) async fn observe_read<T>(
+pub(crate) async fn observe_query<T>(
     pool: &PgPool,
     operation: &'static str,
-    read: impl AsyncFnOnce(&mut PgConnection) -> Result<T, sqlx::Error>,
+    query: impl AsyncFnOnce(&mut PgConnection) -> Result<T, sqlx::Error>,
 ) -> Result<T, sqlx::Error> {
     let acquire_started = Instant::now();
     let connection = pool.acquire().await;
@@ -25,7 +28,7 @@ pub(crate) async fn observe_read<T>(
     let (result, query_ms) = match connection {
         Ok(mut connection) => {
             let query_started = Instant::now();
-            let result = read(&mut connection).await;
+            let result = query(&mut connection).await;
             (result, query_started.elapsed().as_secs_f64() * 1000.0)
         }
         Err(error) => (Err(error), 0.0),
@@ -38,7 +41,7 @@ pub(crate) async fn observe_read<T>(
             query_ms,
             outcome = "success",
             error_code = "none",
-            "database read completed"
+            "database query completed"
         ),
         Err(error) => tracing::warn!(
             operation,
@@ -46,7 +49,7 @@ pub(crate) async fn observe_read<T>(
             query_ms,
             outcome = "error",
             error_code = error_code(error),
-            "database read failed"
+            "database query failed"
         ),
     }
 
@@ -54,7 +57,7 @@ pub(crate) async fn observe_read<T>(
 }
 
 /// Map a `SQLx` failure to a fixed diagnostic label without exposing error text.
-fn error_code(error: &sqlx::Error) -> &'static str {
+pub(crate) fn error_code(error: &sqlx::Error) -> &'static str {
     match error {
         sqlx::Error::PoolTimedOut => "pool_timeout",
         sqlx::Error::PoolClosed
@@ -71,14 +74,17 @@ fn error_code(error: &sqlx::Error) -> &'static str {
     }
 }
 
-/// Classify a PostgreSQL SQLSTATE using the conditions relevant to pooled reads.
+/// Classify PostgreSQL SQLSTATEs used by Latch without exposing server details.
 fn postgres_error_code(code: Option<&str>) -> &'static str {
     match code {
         Some("57014") => "query_canceled",
-        // These reads do not use NOWAIT, the other common source of this SQLSTATE.
+        // Latch does not use NOWAIT, the other common source of this SQLSTATE.
         Some("55P03") => "lock_timeout",
+        Some("40001") => "serialization_failure",
+        Some("40P01") => "deadlock",
         Some("57P01" | "57P02" | "57P03") => "connection",
         Some(code) if code.starts_with("08") => "connection",
+        Some(code) if code.starts_with("23") => "constraint",
         _ => "sql_error",
     }
 }
@@ -110,6 +116,9 @@ mod tests {
         for (code, expected) in [
             (Some("57014"), "query_canceled"),
             (Some("55P03"), "lock_timeout"),
+            (Some("40001"), "serialization_failure"),
+            (Some("40P01"), "deadlock"),
+            (Some("23505"), "constraint"),
             (Some("08006"), "connection"),
             (Some("57P01"), "connection"),
             (Some("42P01"), "sql_error"),

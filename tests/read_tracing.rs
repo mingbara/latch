@@ -91,6 +91,16 @@ fn credentials_request(path: &str) -> Result<Request<Body>, TestError> {
         ))?)
 }
 
+/// Build a role creation request for the management trace checks.
+fn create_role_request(cookie: &str) -> Result<Request<Body>, TestError> {
+    Ok(Request::post("/roles")
+        .header(header::ORIGIN, ORIGIN)
+        .header("x-csrf-protection", "1")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, cookie)
+        .body(Body::from(json!({"name": "Trace Reader"}).to_string()))?)
+}
+
 /// Read the generated request identifier echoed by the server.
 fn request_id(response: &Response) -> Result<Uuid, TestError> {
     Ok(Uuid::parse_str(
@@ -145,6 +155,16 @@ fn assert_read(event: &str, level: &str, outcome: &str, error_code: &str) {
     }
 }
 
+/// Check the total elapsed time and safe outcome of a tower-sessions operation.
+fn assert_session(event: &str, level: &str, outcome: &str, error_code: &str) {
+    assert_eq!(event.split_ascii_whitespace().next(), Some(level));
+    assert!(event.contains("latch::auth::session"));
+    assert!(event.contains(&format!("outcome=\"{outcome}\"")));
+    assert!(event.contains(&format!("error_code=\"{error_code}\"")));
+    let duration = timing(event, "duration_ms");
+    assert!(duration.is_finite() && duration >= 0.0);
+}
+
 /// Assert that a database failure preserves the public HTTP error contract.
 async fn assert_unavailable(response: Response) -> Result<Uuid, TestError> {
     let id = request_id(&response)?;
@@ -180,10 +200,12 @@ fn assert_redacted(log: &str, values: &[&str]) {
 }
 
 #[tokio::test]
-async fn response_request_id_links_authorization_and_page_read_timings() -> TestResult {
+async fn response_request_id_links_read_and_management_timings() -> TestResult {
     with_test_database(|options| async move {
         let database_name = options.get_database().expect("fixture database").to_owned();
-        let pool = PgPoolOptions::new().connect_with(options).await?;
+        let pool = PgPoolOptions::new()
+            .connect_with(options.options([("lock_timeout", "250ms")]))
+            .await?;
         database::initialize(&pool).await?;
         let router = app::router(pool.clone(), ORIGIN);
         let log = TraceLog::default();
@@ -204,6 +226,7 @@ async fn response_request_id_links_authorization_and_page_read_timings() -> Test
             .send(&router, credentials_request("/auth/login")?)
             .await?;
         assert_eq!(login.status(), StatusCode::OK);
+        let login_id = request_id(&login)?;
         let cookie = login.headers()[header::SET_COOKIE]
             .to_str()?
             .split(';')
@@ -222,7 +245,52 @@ async fn response_request_id_links_authorization_and_page_read_timings() -> Test
             .await?;
         assert_eq!(response.status(), StatusCode::OK);
         let id = request_id(&response)?;
+        let mut blocker = pool.begin().await?;
+        sqlx::query("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+            .bind(ADMIN_ROLE_ID)
+            .fetch_one(&mut *blocker)
+            .await?;
+        let blocked = tokio::time::timeout(
+            Duration::from_secs(5),
+            log.send(&router, create_role_request(cookie)?),
+        )
+        .await??;
+        let lock_timeout_id = assert_unavailable(blocked).await?;
+        blocker.rollback().await?;
+        let created = log.send(&router, create_role_request(cookie)?).await?;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created_id = request_id(&created)?;
+        let logout = log
+            .send(
+                &router,
+                Request::post("/auth/logout")
+                    .header(header::ORIGIN, ORIGIN)
+                    .header("x-csrf-protection", "1")
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+        let logout_id = request_id(&logout)?;
         let trace = log.contents();
+        for (request_id, operation) in [
+            (login_id, "session.create"),
+            (id, "session.load"),
+            (logout_id, "session.delete"),
+        ] {
+            assert_session(
+                event(&trace, request_id, operation),
+                "INFO",
+                "success",
+                "none",
+            );
+        }
+        assert_read(
+            event(&trace, id, "session.renew"),
+            "INFO",
+            "success",
+            "none",
+        );
         let authorized = event(&trace, id, "authorize");
         assert!(authorized.contains("permission=\"users.read\""));
         assert!(authorized.contains("allowed=true"));
@@ -234,6 +302,24 @@ async fn response_request_id_links_authorization_and_page_read_timings() -> Test
         );
         assert_read(event(&trace, id, "users.page"), "INFO", "success", "none");
         assert!(event(&trace, id, "http_request").contains("status=200"));
+        for id in [lock_timeout_id, created_id] {
+            for operation in ["database.write_acquire", "database.write_begin"] {
+                let phase = event(&trace, id, operation);
+                assert!(phase.contains("outcome=\"success\""));
+                let duration = timing(phase, "duration_ms");
+                assert!(duration.is_finite() && duration >= 0.0);
+            }
+        }
+        let blocked_lock = event(&trace, lock_timeout_id, "database.admin_lock");
+        assert!(blocked_lock.contains("outcome=\"error\""));
+        assert!(timing(blocked_lock, "lock_wait_ms") > 0.0);
+        let failure = event(&trace, lock_timeout_id, "database.write_step");
+        assert!(failure.contains("phase=\"statement\""));
+        assert!(failure.contains("error_code=\"lock_timeout\""));
+        let acquired_lock = event(&trace, created_id, "database.admin_lock");
+        assert!(acquired_lock.contains("outcome=\"success\""));
+        let lock_wait = timing(acquired_lock, "lock_wait_ms");
+        assert!(lock_wait.is_finite() && lock_wait >= 0.0);
         assert_redacted(&trace, &[cookie, session_id, &database_name]);
 
         Ok(())
@@ -292,7 +378,54 @@ async fn business_read_distinguishes_pool_and_statement_timeouts_and_recovers() 
             .await?;
         assert_eq!(recovered_again.status(), StatusCode::OK);
         let recovered_again_id = request_id(&recovered_again)?;
+        let cookie = recovered_again.headers()[header::SET_COOKIE]
+            .to_str()?
+            .split(';')
+            .next()
+            .expect("login cookie pair");
+        let (_, session_id) = cookie.split_once('=').expect("session cookie value");
+
+        let mut blocker = fixture_pool.begin().await?;
+        sqlx::query("LOCK TABLE tower_sessions.session IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await?;
+        let unavailable = log
+            .send(
+                &router,
+                Request::get("/auth/me")
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let store_backend_id = assert_unavailable(unavailable).await?;
+        blocker.rollback().await?;
+
+        sqlx::query("UPDATE tower_sessions.session SET data = ''::bytea WHERE id = $1")
+            .bind(session_id)
+            .execute(&fixture_pool)
+            .await?;
+        let invalid = log
+            .send(
+                &router,
+                Request::get("/auth/me")
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let store_decode_id = assert_unavailable(invalid).await?;
         let trace = log.contents();
+        assert_session(
+            event(&trace, store_backend_id, "session.load"),
+            "WARN",
+            "error",
+            "store_backend",
+        );
+        assert_session(
+            event(&trace, store_decode_id, "session.load"),
+            "WARN",
+            "error",
+            "decode",
+        );
 
         let exhausted = event(&trace, pool_timeout_id, "users.credentials");
         assert_read(exhausted, "WARN", "error", "pool_timeout");
@@ -309,7 +442,7 @@ async fn business_read_distinguishes_pool_and_statement_timeouts_and_recovers() 
                 "none",
             );
         }
-        assert_redacted(&trace, &[&database_name]);
+        assert_redacted(&trace, &[cookie, session_id, &database_name]);
 
         Ok(())
     })

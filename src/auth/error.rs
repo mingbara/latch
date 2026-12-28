@@ -55,6 +55,7 @@ pub(super) enum PasswordError {
 
 /// Maps password worker failures into registration outcomes.
 impl From<PasswordError> for RegistrationError {
+    /// Preserve the distinction between capacity and execution failures.
     fn from(error: PasswordError) -> Self {
         match error {
             PasswordError::Capacity => Self::HashCapacity,
@@ -65,6 +66,7 @@ impl From<PasswordError> for RegistrationError {
 
 /// Maps password worker failures into authentication outcomes.
 impl From<PasswordError> for AuthError {
+    /// Preserve the distinction between capacity and execution failures.
     fn from(error: PasswordError) -> Self {
         match error {
             PasswordError::Capacity => Self::HashCapacity,
