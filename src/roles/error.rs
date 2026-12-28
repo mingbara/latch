@@ -1,4 +1,4 @@
-//! Business failures from administrator initialization.
+//! Business failures from administrator initialization and management.
 
 use thiserror::Error;
 
@@ -34,4 +34,21 @@ impl BootstrapError {
             Self::OutcomeUnknown => "outcome_unknown",
         }
     }
+}
+
+/// Expected failures during role and user management.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ManagementError {
+    /// The actor lacks the necessary authority or the operation is forbidden.
+    Forbidden,
+    /// The operation conflicts with a uniqueness or preservation rule.
+    Conflict,
+    /// The target does not exist.
+    NotFound,
+    /// The fields or ID set do not satisfy the contract.
+    Invalid,
+    /// The transaction failed without committing.
+    Unavailable,
+    /// The database did not confirm the commit.
+    OutcomeUnknown,
 }

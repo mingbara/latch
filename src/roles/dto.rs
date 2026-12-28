@@ -1,7 +1,7 @@
-//! HTTP response projections for role reads.
+//! HTTP request and response projections for role reads and writes.
 
 use super::model::{Role, RoleDetail};
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 /// The role fields returned in directory and detail responses.
@@ -48,5 +48,93 @@ impl From<RoleDetail> for RoleDetailResponse {
             role: detail.role.into(),
             permission_ids: detail.permission_ids,
         }
+    }
+}
+
+/// JSON object for creating a custom role.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, untagged)]
+pub(crate) enum CreateRoleRequest {
+    /// Create a role with a name and an optional description.
+    Object {
+        /// Proposed role name.
+        name: String,
+        /// Optional role description.
+        description: Option<String>,
+    },
+}
+
+/// JSON object for updating custom role fields.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, untagged)]
+pub(crate) enum UpdateRoleRequest {
+    /// Update only named fields, with null allowed for clearing the description.
+    Object {
+        /// A new role name, if specified.
+        #[serde(default, deserialize_with = "present_name")]
+        name: Option<String>,
+        /// A new description or explicit null, if specified.
+        #[serde(default, deserialize_with = "present_description")]
+        description: Option<Option<String>>,
+    },
+}
+
+/// JSON object carrying the complete set of desired grants.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, untagged)]
+pub(crate) enum ReplacePermissionsRequest {
+    /// Replace all permission assignments.
+    Object {
+        /// Permission IDs supplied by the caller.
+        permission_ids: Vec<Uuid>,
+    },
+}
+
+/// Distinguish an omitted name from an invalid JSON null.
+fn present_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
+/// Preserve explicit null as a request to clear the description.
+fn present_description<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod management_tests {
+    //! Verify the mutation object shape before command validation.
+
+    use super::*;
+
+    #[test]
+    fn role_update_preserves_null_and_omission() {
+        assert!(matches!(
+            serde_json::from_str::<UpdateRoleRequest>(r#"{"description":null}"#),
+            Ok(UpdateRoleRequest::Object {
+                name: None,
+                description: Some(None)
+            })
+        ));
+        assert!(matches!(
+            serde_json::from_str::<UpdateRoleRequest>(r#"{"name":"Reader"}"#),
+            Ok(UpdateRoleRequest::Object {
+                name: Some(_),
+                description: None
+            })
+        ));
+        assert!(serde_json::from_str::<UpdateRoleRequest>(r#"{"name":null}"#).is_err());
+    }
+
+    #[test]
+    fn role_mutations_reject_positional_and_unknown_fields() {
+        assert!(serde_json::from_str::<CreateRoleRequest>(r#"["Reader"]"#).is_err());
+        assert!(
+            serde_json::from_str::<CreateRoleRequest>(r#"{"name":"Reader","name":"Writer"}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<UpdateRoleRequest>(r#"{"role_ids":[]}"#).is_err());
+        assert!(serde_json::from_str::<ReplacePermissionsRequest>(r#"[[]]"#).is_err());
     }
 }

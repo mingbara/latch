@@ -16,6 +16,8 @@ pub(crate) enum HttpError {
     PermissionDenied,
     /// Incorrect current password.
     WrongPassword,
+    /// A management request would violate a state constraint.
+    ManagementConflict,
     /// Account version changed.
     VersionConflict,
     /// Too many requests.
@@ -61,6 +63,7 @@ impl HttpError {
             Self::PermissionDenied => "permission_denied",
             Self::WrongPassword => "wrong_password",
             Self::VersionConflict => "version_conflict",
+            Self::ManagementConflict => "management_conflict",
             Self::RateLimited(_) => "rate_limited",
             Self::NotFound => "not_found",
             Self::MethodNotAllowed => "method_not_allowed",
@@ -90,6 +93,7 @@ impl IntoResponse for HttpError {
             Self::PermissionDenied => (StatusCode::FORBIDDEN, "Permission denied"),
             Self::WrongPassword => (StatusCode::FORBIDDEN, "Incorrect current password"),
             Self::VersionConflict => (StatusCode::CONFLICT, "Account version changed"),
+            Self::ManagementConflict => (StatusCode::CONFLICT, "Management state conflict"),
             Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "Too many requests"),
             Self::NotFound => (StatusCode::NOT_FOUND, "Resource not found"),
             Self::MethodNotAllowed => (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
@@ -144,5 +148,21 @@ impl From<crate::permissions::PermissionQueryError> for HttpError {
     /// Fail closed when the permission store is unavailable.
     fn from(_: crate::permissions::PermissionQueryError) -> Self {
         Self::DatabaseUnavailable
+    }
+}
+
+/// Map management failures into stable and sanitized responses.
+impl From<crate::roles::ManagementError> for HttpError {
+    /// Preserve the client's actionable error category.
+    fn from(error: crate::roles::ManagementError) -> Self {
+        use crate::roles::ManagementError;
+        match error {
+            ManagementError::Forbidden => Self::PermissionDenied,
+            ManagementError::Conflict => Self::ManagementConflict,
+            ManagementError::NotFound => Self::NotFound,
+            ManagementError::Invalid => Self::InvalidFields,
+            ManagementError::Unavailable => Self::DatabaseUnavailable,
+            ManagementError::OutcomeUnknown => Self::OutcomeUnknown,
+        }
     }
 }

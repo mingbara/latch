@@ -1,6 +1,6 @@
 # Latch
 
-目前提供[實作規格](docs/spec.md)第 1 至 4 階段的帳號與 Session 功能、`GET /ready`、[第一位管理員初始化](#第一位管理員)及使用者、角色與權限查詢。管理寫入 API 留待第 5 階段。
+Latch 是使用 Axum 與 PostgreSQL 的帳號與角色權限 API。提供 Session 登入、[第一位管理員初始化](#第一位管理員)、角色與權限管理、帳號啟停及 `GET /ready`。完整端點見[實作規格第 6 節](docs/spec.md#6-http-契約)。
 
 開發流程與接續工作記錄在專案指引與交接文件。[開發指引](AGENTS.md)、[開發交接](docs/development.md)
 
@@ -131,6 +131,8 @@ cargo sqlx migrate run
 
 登入、續期、撤銷與過期清理需要 `tower_sessions.session` 上的 `INSERT`、`UPDATE`、`DELETE`。改密碼需要 `users` 上的 `UPDATE (password_hash, auth_version, updated_at)`。
 
+管理 API 另需 `users` 的 `UPDATE (is_active)`、`roles` 的 `INSERT`、`DELETE` 和 `UPDATE (name, description, updated_at)`、`user_roles` 的 `DELETE`，以及 `role_permissions` 的 `INSERT` 和 `DELETE`。`permissions` 維持唯讀。
+
 ## 第一位管理員
 
 先註冊普通帳號，核對本人註冊回應的 `id`。系統尚未驗證信箱所有權，請勿只憑信箱決定提升對象。確認本機 `DATABASE_URL` 指向已初始化的目標資料庫，且連線帳號可以鎖定角色與使用者並寫入 `user_roles`，再執行下列指令。
@@ -153,3 +155,30 @@ curl -i -b "$jar" "$base/permissions"         # permissions.read
 ```
 
 將角色列表中的 UUID 代入 `GET /roles/{id}` 可取得 `permission_ids`。`GET /users` 與 `GET /roles` 依建立時間、UUID 升序分頁，每頁預設 20 筆，最多 100 筆。
+
+### 授予與撤回讀取權限
+
+在全新開發庫沿用 Bash 範例的 `base`、`headers` 和管理員的有效 Cookie 檔 `jar`。下列指令需要 jq，會另外註冊一個測試帳號。請在管理員登出前執行。
+
+```bash
+reader_jar=$(mktemp)
+reader='{"email":"second@example.test","password":"second-local-example-1234"}'
+reader_id=$(curl -fsS "${headers[@]}" -d "$reader" "$base/auth/register" | jq -er .id)
+curl -fsS "${headers[@]}" -c "$reader_jar" -d "$reader" "$base/auth/login"
+admin=(curl -fsS -b "$jar" "${headers[@]}")
+role_id=$("${admin[@]}" -d '{"name":"Reader"}' "$base/roles" | jq -er .id)
+grant_id=$(curl -fsS -b "$jar" "$base/permissions" | jq -er '.[] | select(.name=="users.read") | .id')
+curl -i -b "$reader_jar" "$base/users"   # 403
+"${admin[@]}" -X PUT "$base/roles/$role_id/permissions" -d "$(jq -nc --arg id "$grant_id" '{permission_ids:[$id]}')"
+"${admin[@]}" -X PUT "$base/users/$reader_id/roles" -d "$(jq -nc --arg id "$role_id" '{role_ids:[$id]}')"
+curl -i -b "$reader_jar" "$base/users"   # 200
+"${admin[@]}" -X PUT "$base/roles/$role_id/permissions" -d '{"permission_ids":[]}'
+curl -i -b "$reader_jar" "$base/users"   # 403
+curl -i -b "$reader_jar" "$base/auth/me" # 200
+curl -fsS "${headers[@]}" -b "$reader_jar" -X POST "$base/auth/logout"
+rm -f "$reader_jar"
+```
+
+兩種 PUT 都會完整替換集合，使用者永遠保留 User。清空角色權限會影響該角色的所有成員。其他角色仍可授予相同權限。自訂角色只能取得 `users.read`、`roles.read` 和 `permissions.read`。刪除角色前需先解除所有指派。
+
+用 `PATCH /users/{id}` 傳入 `{"is_active":false}` 會撤銷該帳號所有裝置的登入。改回 true 後仍須重新登入。管理員不能停用自己或替換自己的角色。若寫入結果不明，先查詢目前狀態再決定是否重送。

@@ -4,7 +4,10 @@ use sqlx::{PgConnection, PgPool};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
-use crate::database::write::{AttemptError, WriteError, commit_write, retry_write, rollback_write};
+use crate::{
+    database::write::{AttemptError, WriteError, commit_write, retry_write, rollback_write},
+    users,
+};
 
 use super::{
     ADMIN_ROLE_ID, BootstrapError, BootstrapOutcome, USER_ROLE_ID, model::BootstrapState, policy,
@@ -118,26 +121,29 @@ async fn bootstrap_state(
     connection: &mut PgConnection,
     user_id: Uuid,
 ) -> Result<BootstrapState, sqlx::Error> {
-    sqlx::query_scalar::<_, Uuid>("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
-        .bind(ADMIN_ROLE_ID)
-        .fetch_one(&mut *connection)
-        .await?;
+    lock_admin(connection).await?;
 
-    let (target_active, target_admin, other_active_admin) = sqlx::query_as(
-        "SELECT (SELECT is_active FROM users WHERE id = $1 FOR NO KEY UPDATE),
-                EXISTS (SELECT FROM user_roles WHERE user_id = $1 AND role_id = $2),
-                EXISTS (
-                    SELECT FROM user_roles ur JOIN users u ON u.id = ur.user_id
-                    WHERE ur.role_id = $2 AND ur.user_id <> $1 AND u.is_active
-                )",
-    )
-    .bind(user_id)
-    .bind(ADMIN_ROLE_ID)
-    .fetch_one(connection)
-    .await?;
+    let target_active = users::lock_activity(connection, user_id).await?;
+    let super::AdminFacts {
+        target_admin,
+        other_active_admin,
+    } = super::assignment_postgres::admin_facts(connection, user_id).await?;
     Ok(BootstrapState {
         target_active,
         target_admin,
         other_active_admin,
     })
+}
+
+/// Acquire the fixed Admin row lock through the caller's transaction.
+///
+/// # Errors
+///
+/// Propagates database failures and fails closed if the seeded Admin row is absent.
+pub(super) async fn lock_admin(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+        .bind(ADMIN_ROLE_ID)
+        .fetch_one(connection)
+        .await?;
+    Ok(())
 }

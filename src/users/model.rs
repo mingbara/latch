@@ -34,3 +34,13 @@ pub(crate) struct UserDetail {
     /// The assigned role UUIDs in ascending order.
     pub(super) role_ids: Vec<Uuid>,
 }
+
+/// A request to set the activity flag of an existing account.
+pub(crate) struct SetStatus {
+    /// The authenticated actor issuing the change.
+    pub(super) actor: Uuid,
+    /// The user whose status may change.
+    pub(super) target: Uuid,
+    /// The desired activity flag.
+    pub(super) active: bool,
+}

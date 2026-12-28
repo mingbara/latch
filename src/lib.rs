@@ -29,5 +29,6 @@ mod extractors;
 mod pagination;
 pub mod permissions;
 mod query;
+mod request;
 pub mod roles;
 mod users;

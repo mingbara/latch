@@ -4,6 +4,8 @@
 
 ## 已完成
 
+- 階段 5 已實作六個管理寫入端點。包含角色建立、修改、刪除、權限完整替換、使用者角色完整替換及帳號啟停。操作範例見 [README](../README.md#授予與撤回讀取權限)。
+
 - 階段 4 已提供本機 `bootstrap-admin`、使用者詳情、角色列表與詳情及權限目錄。五個受保護讀取端點沿用同一份有效 Session 即時判斷授權。操作步驟見 [README](../README.md#第一位管理員)。
 
 - 階段 3 已整合登入、登出、Me、改密碼、Session 續期與清理、Origin 與 CSRF 防護、限流及 no-store。GET /users 已按 users.read 即時檢查權限，並回傳分頁的公開欄位。
@@ -19,9 +21,12 @@
 
 ## 待辦
 
-- [ ] 階段 5：實作管理 API、角色及權限替換、帳號啟停與最後一位管理員保護。
+- [ ] 上線前以實際部署硬體、代理及代表性資料量驗證容量與限流。確認稽核日誌的存取權和保留期限。
 
 ## 決策
+
+- 六個管理寫入端點在路由先驗權，交易內共用 READ COMMITTED 和內建 Admin 列鎖，每次重試都重新確認帳號啟用、Admin 身分及對應權限。這會讓不同目標的管理寫入互相等待，壓測時需觀察鎖等待。
+- 拒絕停用自己及變更自己的角色，回 409。相同狀態與完全相同的角色集合視為無變更，成功且不寫入。權限替換時只允許三個讀取權限。只有變更提交後才寫稽核紀錄。
 
 - 管理員初始化明確使用 READ COMMITTED。先鎖固定 Admin 角色列，再用下一條 SQL 取得鎖後的最新資料。角色指派不遞增 auth_version。階段 5 的指派及啟停必須沿用相同鎖序。
 - 由 database::write 共用註冊、改密碼與初始化的提交分類及有限重試。政策拒絕和已是 Admin 均回滾，只有新指派提交後才寫入提升紀錄。CLI 以 local_operator 表示本機維運者，實際執行人需由主機稽核紀錄識別。
@@ -41,6 +46,12 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+
+- 2026-12-28　**架構審查**。依規格第 2、4、5、6、7 節，從 app::build_router 的 CurrentUser、authorize 及 request::check_management_headers 追到 RoleManagement、UserRoleStore、UserStatusStore。核心簽名不含 Axum、Session 或 SQLx。由 management::run 在單一交易重新驗權，roles 寫角色和兩張關聯表，users 寫啟停和 auth_version。bootstrap 共用 lock_admin、lock_activity 和 admin_facts。核對 role DTO 的省略與 null、公開欄位、唯一值與外鍵衝突、提交不明及拒絕路徑。初審補齊 DELETE 非空輸入拒絕、權限差異稽核與 updated_at，帳號更新改採 statement_timestamp()，避免長時間等鎖後寫回交易開始時間。修正 HeaderMap 匯入和並行測試暫時值的生命週期。
+
+- 2026-12-28　以 `initdb -D "$D/data" -A trust --locale=C -E UTF8` 建立獨立 PostgreSQL 17.12，僅監聽 127.0.0.1:58595。分開建立 latch_test 與 latch_smoke_test。後者以 `target/debug/server --migrate` 完成初始化，另授予 latch_api 必要的資料讀寫權，permissions 僅允許讀取。
+
+- 2026-12-28　階段 5 開工。核對 Cargo.toml 和兩份 migration，沿用現有唯一索引、外鍵和 auth_version。roles 管理角色及關聯，users 管理帳號狀態。所有管理寫入共用 Admin 列鎖，在鎖後重新查驗身分和權限。保留已暫存的 flake.lock、flake.nix。
 
 - 2026-12-28　**架構審查**。依規格第 2、4、5、6、7 節追蹤 bootstrap-admin → app::bootstrap_admin → BootstrapStore → PgBootstrap::promote_once。roles 持有 user_roles 寫入，鎖後由 policy::bootstrap 判斷，確認提交不明不重播。初審修正分頁 port 依賴 HTTP、交易重試抽取時誤改 Me 欄位、政策拒絕被記為成功及測試連線隔離問題。由 build_router 注入查詢實作，CurrentUser → authorize → EffectivePermissions 先授權再查目標。核對 DTO 公開欄位、404、503 映射與 no-store，users、roles、permissions 無 Session 套件依賴。
 
@@ -75,11 +86,32 @@
 
 ## 下一步
 
-1. 階段 5 先實作角色 CRUD、角色權限和使用者角色完整替換。管理寫入在交易內重查 Admin 身分及對應權限，驗證 ID 集合，測試並行替換與失敗回滾。
-2. 補齊帳號啟停、自我操作限制及最後一位管理員保護。以真實 HTTP 實測同一 Session 的授權及撤權，涵蓋兩位管理員同時停用對方。
-3. 上線前依規格 5.4 驗證負載、故障隔離與代理限流設定。
+1. 在部署環境用 release 版本及實際 HTTPS 代理重測登入、讀取、管理混合負載。以固定到達率比較基準與五倍流量，延長採樣時間並收集 CPU、記憶體、雜湊名額、連線池和 Admin 鎖等待。
+2. 依實測調整 HASH_CONCURRENCY 與限流。先確認代理位址共用 IP 額度的影響，保留 Argon2id 強度。
 
 ## 驗證結果
+
+- 2026-12-28　階段 5 功能驗收通過。`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items`、`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items` 全過。`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58595/latch_test cargo test --all-targets --locked` 通過 34 個單元和 38 個整合測試。`cargo test --doc` 通過 1 個範例。額外執行 `cargo clippy --all-targets --all-features -- -W clippy::pedantic`，仍有測試長度、雙層 Option 和時間運算等提示。雙層 Option 用來區分 PATCH 省略欄位和明確清空。已用 `pg_ctl -D "$D/data" stop -m fast` 停止臨時叢集。
+
+- 2026-12-28　`cargo test --test management --locked` 8 項通過。涵蓋同一 Session 授撤權、多角色、六端點越權、內建角色、錯誤集合與故障回滾、並行集合替換、兩位 Admin 同時停用對方及注入 40001 後撤權。停用重送只遞增一次版本，保留至重新啟用後才使用的第二份 Cookie 仍回 401。
+- `cargo build --bins --locked` 後以 `target/debug/server` 和 `target/debug/bootstrap-admin <uuid>` 實測。開發設定下執行 README 的 Bash 範例，依序取得 403、200、403、200。限權測試首次因臨時腳本變數尚未定義中止，修正後以全新 latch_load_test 重跑。使用 APP_ENV=production、COOKIE_SECURE=true 和 HTTPS Origin，Python HTTPConnection 直接連 loopback，未涵蓋 TLS 終端。六端點逐一缺 Origin 或 CSRF 標頭均回 403。另一交易持有 Admin 鎖時約 1.01 秒回 503，解除後可更新。以 X-Request-ID 查到授權、交易耗時及提交差異，相同 PUT 重送無第二筆變更。未在日誌找到測試信箱、密碼、Cookie、PHC 或連線字串。
+
+### 本機短時併發抽測
+
+2026-12-28，PostgreSQL 17.12、debug 版本、2 帳號、3 角色、8 權限、預設 2 個雜湊名額。Python 同步啟動 1 或 5 個工作執行緒，逐次新開 HTTP 連線。登入每個執行緒僅送一次，讀取與混合每個執行緒各送 40 次。混合負載每五次有一次 PATCH 同一角色描述，其他皆為 GET /users。延遲含錯誤回應，按最近排名取值。
+
+| 情境 | 併發 | 請求數 | 總秒數 | p95 / p99 毫秒 | 錯誤率 |
+|---|---:|---:|---:|---:|---:|
+| 登入 | 1 | 1 | 0.579 | 572.26 / 572.26 | 0% |
+| 登入 | 5 | 5 | 0.408 | 406.79 / 406.79 | 60% |
+| 讀取 | 1 | 40 | 0.311 | 8.69 / 10.54 | 0% |
+| 讀取 | 5 | 200 | 0.639 | 31.18 / 43.88 | 0% |
+| 混合 | 1 | 40 | 0.355 | 13.02 / 14.09 | 0% |
+| 混合 | 5 | 200 | 0.750 | 36.47 / 51.38 | 0% |
+
+五個同時登入中三個因雜湊名額用盡在 5 毫秒回 503 capacity_unavailable，後續登入成功。樣本很少，登入分位數只代表樣本最大值。增加併發未固定每秒流量，尚未驗證正式五倍流量容量。
+
+### 先前階段
 
 - 2026-12-28　階段 4 驗收通過。`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items` 通過。`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58594/latch_test cargo test --all-targets --locked` 通過 54 項，含並行提升、觸發器略過寫入時回滾及 SQLSTATE 40001 後重試。`cargo test --doc` 通過 1 項，`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items` 通過。額外 `cargo clippy --all-targets --all-features -- -W clippy::pedantic` 仍有傳值、測試長度等提示。臨時 PostgreSQL 已停止。未執行五倍負載驗證。
 

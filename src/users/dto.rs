@@ -56,3 +56,25 @@ impl From<UserDetail> for UserDetailResponse {
         }
     }
 }
+
+/// The exact JSON object accepted for an account status change.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, untagged)]
+pub(crate) enum StatusRequest {
+    /// The desired account activity state.
+    Object {
+        /// Whether the account may authenticate.
+        is_active: bool,
+    },
+}
+
+/// The exact JSON object accepted for replacement of a user's roles.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, untagged)]
+pub(crate) enum RolesRequest {
+    /// The replacement role IDs.
+    Object {
+        /// Explicit role IDs, with the default User role always retained.
+        role_ids: Vec<Uuid>,
+    },
+}

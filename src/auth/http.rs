@@ -4,7 +4,7 @@
 //! converts [`RegistrationRequest`] into [`Registration`] and returns a
 //! [`UserResponse`] only after [`service::register`] succeeds.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use axum::{
     Extension, Json, Router,
@@ -25,14 +25,16 @@ use super::{
     password::PasswordHasher,
     policy, service,
 };
-use crate::{app::RequestDeadline, error::HttpError};
+use crate::{
+    app::RequestDeadline,
+    error::HttpError,
+    request::{TRANSACTION_RESPONSE_MARGIN, check_origin, has_json_content_type, json_error},
+};
 
 /// The route for creating a new user account.
 pub(crate) const REGISTER_PATH: &str = "/auth/register";
 /// The maximum accepted size of an authentication request body in bytes.
 const MAX_AUTH_BODY_BYTES: usize = 16 * 1024;
-/// Time reserved for returning the transaction outcome before the HTTP deadline.
-const TRANSACTION_RESPONSE_MARGIN: Duration = Duration::from_millis(100);
 
 /// Dependencies shared by authentication handlers.
 #[derive(Clone)]
@@ -89,23 +91,11 @@ async fn check_request_headers(
         axum::http::Method::GET | axum::http::Method::HEAD
     ) {
         let headers = request.headers();
-        if single_header(headers, header::ORIGIN) != Some(origin.as_ref())
-            || single_header(
-                headers,
-                header::HeaderName::from_static("x-csrf-protection"),
-            ) != Some("1")
-        {
-            return Err(HttpError::CsrfRejected);
-        }
-        let content_type =
-            single_header(headers, header::CONTENT_TYPE).and_then(|value| value.split(';').next());
+        check_origin(headers, &origin)?;
         let empty_logout = request.uri().path() == "/auth/logout"
             && axum::body::HttpBody::is_end_stream(request.body())
             && !headers.contains_key(header::CONTENT_TYPE);
-        if !empty_logout
-            && !content_type
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
-        {
+        if !empty_logout && !has_json_content_type(headers) {
             return Err(HttpError::UnsupportedMediaType);
         }
     }
@@ -116,14 +106,6 @@ async fn check_request_headers(
         limits.ip(peer.map(|peer| peer.0.ip()))?;
     }
     Ok(next.run(request).await)
-}
-
-/// Reads a header only when it occurs once and its value can be read as text.
-fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    let values = headers.get_all(name);
-    let mut values = values.iter();
-    let value = values.next()?.to_str().ok()?;
-    values.next().is_none().then_some(value)
 }
 
 /// Validates the registration command and returns the new account after commit.
@@ -147,16 +129,6 @@ async fn register(
     )
     .await?;
     Ok((StatusCode::CREATED, Json(UserResponse::from(user))))
-}
-
-/// Maps an Axum JSON rejection to a stable HTTP error.
-fn json_error(error: JsonRejection) -> HttpError {
-    match error.status() {
-        StatusCode::UNSUPPORTED_MEDIA_TYPE => HttpError::UnsupportedMediaType,
-        StatusCode::UNPROCESSABLE_ENTITY => HttpError::InvalidFields,
-        StatusCode::PAYLOAD_TOO_LARGE => HttpError::PayloadTooLarge,
-        _ => HttpError::InvalidJson,
-    }
 }
 
 /// Maps registration field validation errors to their HTTP equivalents.

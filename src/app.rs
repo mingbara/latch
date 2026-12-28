@@ -6,6 +6,7 @@
 use std::{
     future::IntoFuture,
     io,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -15,7 +16,7 @@ use axum::{
     http::{HeaderValue, header::CACHE_CONTROL},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{MethodRouter, delete, get, patch, post, put},
 };
 use serde_json::json;
 use sqlx::{
@@ -321,12 +322,61 @@ fn build_router(
             extractors::RequirePermission(permissions::PERMISSIONS_READ),
             extractors::authorize::<permissions::PgPermissions>,
         ));
+    let management = Router::new()
+        .route(
+            "/users/{id}",
+            require_management_permission(
+                patch(users::update_status::<users::PgUserStatus>),
+                permissions::USERS_UPDATE,
+            ),
+        )
+        .with_state(users::PgUserStatus(pool.clone()))
+        .route(
+            "/users/{id}/roles",
+            require_management_permission(
+                put(users::replace_roles::<roles::PgUserRoles>),
+                permissions::USERS_ASSIGN_ROLES,
+            ),
+        )
+        .with_state(roles::PgUserRoles(pool.clone()))
+        .route(
+            "/roles",
+            require_management_permission(
+                post(roles::create::<roles::PgRoleManagement>),
+                permissions::ROLES_CREATE,
+            ),
+        )
+        .route(
+            "/roles/{id}",
+            require_management_permission(
+                patch(roles::update::<roles::PgRoleManagement>),
+                permissions::ROLES_UPDATE,
+            )
+            .merge(require_management_permission(
+                delete(roles::delete::<roles::PgRoleManagement>),
+                permissions::ROLES_DELETE,
+            )),
+        )
+        .route(
+            "/roles/{id}/permissions",
+            require_management_permission(
+                put(roles::replace_permissions::<roles::PgRoleManagement>),
+                permissions::ROLES_UPDATE,
+            ),
+        )
+        .with_state(roles::PgRoleManagement(pool.clone()))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::<str>::from(origin),
+            crate::request::check_management_headers,
+        ));
+
     Router::new()
         .route("/ready", get(ready))
         .with_state(pool)
         .merge(user_directory)
         .merge(role_directory)
         .merge(permission_catalog)
+        .merge(management)
         .layer(axum::Extension(grants))
         .merge(auth::router(
             accounts.clone(),
@@ -340,6 +390,21 @@ fn build_router(
         .method_not_allowed_fallback(|| async { HttpError::MethodNotAllowed })
         .fallback(|| async { HttpError::NotFound })
         .layer(middleware::from_fn(trace_request))
+}
+
+/// Reject unauthenticated or unprivileged requests before extracting write inputs.
+fn require_management_permission<S>(
+    method: MethodRouter<S>,
+    permission: &'static str,
+) -> MethodRouter<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    use crate::{extractors, permissions};
+    method.layer(middleware::from_fn_with_state(
+        extractors::RequirePermission(permission),
+        extractors::authorize::<permissions::PgPermissions>,
+    ))
 }
 
 /// Probe PostgreSQL within separate connection and query deadlines.
@@ -398,7 +463,13 @@ async fn trace_request(mut request: Request, next: Next) -> Response {
     let no_store = route.starts_with("/auth/")
         || matches!(
             route,
-            "/users" | "/users/{id}" | "/roles" | "/roles/{id}" | "/permissions"
+            "/users"
+                | "/users/{id}"
+                | "/users/{id}/roles"
+                | "/roles"
+                | "/roles/{id}"
+                | "/roles/{id}/permissions"
+                | "/permissions"
         );
     let span = tracing::info_span!(
         "http_request",

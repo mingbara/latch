@@ -197,3 +197,45 @@ impl UserQueries for PgUsers {
         ))
     }
 }
+
+/// Locks the target account and loads its public fields for a management write.
+///
+/// The caller must first hold the administrator lock and owns the transaction.
+pub(super) async fn lock_user(
+    connection: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<User>, sqlx::Error> {
+    let row = sqlx::query_as(
+        "SELECT id, email, is_active, created_at, updated_at
+         FROM users WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(connection)
+    .await?;
+    Ok(
+        row.map(|(id, email, is_active, created_at, updated_at)| User {
+            id,
+            email,
+            is_active,
+            created_at,
+            updated_at,
+        }),
+    )
+}
+
+/// Locks the target of a role assignment and returns its activity flag, if present.
+///
+/// The caller must first hold the administrator lock and owns the transaction.
+///
+/// # Errors
+///
+/// Propagates failures while locking or reading the account.
+pub(crate) async fn lock_activity(
+    connection: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<bool>, sqlx::Error> {
+    sqlx::query_scalar("SELECT is_active FROM users WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(id)
+        .fetch_optional(connection)
+        .await
+}
