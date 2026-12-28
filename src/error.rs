@@ -7,26 +7,44 @@ use axum::{
 };
 use serde_json::json;
 
+/// API failure response with a stable code and client-safe message.
 #[derive(Clone, Copy)]
 pub(crate) enum HttpError {
+    /// No route matched the request path.
     NotFound,
+    /// The matched route does not support the request method.
     MethodNotAllowed,
+    /// A database dependency failed or exceeded its deadline.
     DatabaseUnavailable,
+    /// The request exhausted its overall time budget.
     RequestTimeout,
+    /// The request body could not be read as well-formed JSON.
     InvalidJson,
+    /// The JSON payload did not match the expected fields.
     InvalidFields,
+    /// The email did not meet the address format rules.
     InvalidEmail,
+    /// The password did not meet the character count rules.
     InvalidPassword,
+    /// The request body exceeded the endpoint limit.
     PayloadTooLarge,
+    /// The request media type was missing or unsupported.
     UnsupportedMediaType,
+    /// The request origin or CSRF header was missing or invalid.
     CsrfRejected,
+    /// An account with the same normalized email already exists.
     EmailConflict,
+    /// A database commit was attempted but could not be confirmed.
     OutcomeUnknown,
+    /// All password hashing slots are in use.
     CapacityUnavailable,
+    /// An internal operation failed unexpectedly.
     Internal,
 }
 
+/// Supplies the shared client and tracing error code.
 impl HttpError {
+    /// Return the stable machine-readable code independent of the response message.
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::NotFound => "not_found",
@@ -48,7 +66,9 @@ impl HttpError {
     }
 }
 
+/// Maps API failures to HTTP responses without exposing their internal causes.
 impl IntoResponse for HttpError {
+    /// Return the status and JSON error and attach the error for request tracing.
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::NotFound => (StatusCode::NOT_FOUND, "Resource not found"),

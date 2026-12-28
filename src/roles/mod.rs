@@ -1,4 +1,7 @@
-//! Stable identifiers for the built-in roles.
+//! Built-in role identifiers and role assignment writes.
+//!
+//! Migrations seed the built-in roles. Registration uses the fixed User role
+//! identifier when it attaches the default assignment within its transaction.
 
 use uuid::{Uuid, uuid};
 

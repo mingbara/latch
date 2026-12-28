@@ -4,6 +4,23 @@
 
 開發流程與接續工作記錄在專案指引與交接文件。[開發指引](AGENTS.md)、[開發交接](docs/development.md)
 
+## 閱讀英文 Rustdoc
+
+在專案根目錄執行下列指令。產生文件不需要啟動 PostgreSQL。NixOS 使用者可先執行 `nix develop`。
+
+```bash
+cargo doc --no-deps --document-private-items --open
+```
+
+瀏覽器會開啟 `target/doc/latch/index.html`。`--document-private-items` 會把內部模組一起列出。從首頁的 **Following a registration** 開始，依序搜尋下列項目。點選 **Source** 可對照實作。
+
+| 想了解的問題 | Rustdoc 閱讀順序 |
+|---|---|
+| 請求如何變成合法的註冊資料？ | `auth::http::register` → `RegistrationRequest` → `Registration::new` → `auth::policy` |
+| 誰負責雜湊密碼和寫入帳號？ | `auth::service::register` → `PasswordHasher::hash` → `RegistrationStore` |
+| 帳號和角色如何一起提交？ | `PgRegistration::register_once` → `users::postgres::insert` → `roles::postgres::assign_default_role` |
+| 哪些資料與錯誤會回到用戶端？ | `User` → `UserResponse`，以及 `RegistrationError` → `HttpError` 的 `From` 實作 |
+
 ## 用 Docker Compose 啟動
 
 需安裝 Docker Engine 或 Docker Desktop，以及支援 BuildKit 的 Docker Compose v2 或更新版本。先啟動 Docker daemon，確認目前的使用者可以執行 `docker info`。在 NixOS 上，Docker daemon 由系統啟用，設定項目為 `virtualisation.docker.enable`。從專案根目錄執行：

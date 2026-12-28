@@ -1,3 +1,5 @@
+//! Subprocess checks for server configuration diagnostics.
+
 use std::process::Command;
 
 #[test]

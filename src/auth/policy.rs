@@ -1,4 +1,8 @@
+//! Pure validation rules for registration credentials.
+
+/// Checks the syntax and length of a trimmed ASCII email address.
 pub(super) fn valid_email(email: &str) -> bool {
+    /// ASCII punctuation allowed inside a dot-separated local part atom.
     const ATOM_PUNCTUATION: &str = "!#$%&'*+-/=?^_`{|}~";
 
     let Some((local, domain)) = email.split_once('@') else {
@@ -23,12 +27,15 @@ pub(super) fn valid_email(email: &str) -> bool {
         })
 }
 
+/// Accepts passwords containing 15 to 128 Unicode scalar values, including whitespace.
 pub(super) fn valid_password(password: &str) -> bool {
     (15..=128).contains(&password.chars().count())
 }
 
 #[cfg(test)]
 mod tests {
+    //! Exercise email syntax and Unicode password length boundaries.
+
     use super::*;
 
     #[test]

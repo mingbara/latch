@@ -1,4 +1,7 @@
-//! Router composition and server lifecycle.
+//! HTTP router composition, database startup, and graceful server shutdown.
+//!
+//! The server checks or initializes its schema before binding the listener. The
+//! router uses the same PostgreSQL pool for readiness and application requests.
 
 use std::{
     future::IntoFuture,
@@ -36,44 +39,70 @@ use crate::{
     error::HttpError,
 };
 
+/// Maximum time to acquire a PostgreSQL connection.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Maximum time to wait for the readiness probe query.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+/// Total time allotted to processing a routed HTTP request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Time allowed for active HTTP requests and connections to drain.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+/// Time allowed for the PostgreSQL pool to close.
 const POOL_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Response header carrying the server-generated request identifier.
 const REQUEST_ID_HEADER: &str = "x-request-id";
 
+/// Shared deadline for a handler and any deadline-aware work it starts.
 #[derive(Clone, Copy)]
-pub(crate) struct RequestDeadline(pub(crate) Instant);
+pub(crate) struct RequestDeadline(
+    /// Monotonic instant when the request budget expires.
+    pub(crate) Instant,
+);
 
 /// Startup and server runtime failures with safe diagnostic messages.
 #[derive(Debug, Error)]
 pub enum ServerError {
+    /// Required startup settings are missing or invalid.
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// The server could not establish a PostgreSQL connection.
     #[error("database connection failed")]
     DatabaseConnection,
+    /// Applying or checking the database schema failed.
     #[error("database schema initialization failed: {0}")]
     DatabaseInitialize(#[source] database::DatabaseError),
+    /// The database did not pass the read-only schema checks.
     #[error("database schema verification failed: {0}")]
     DatabaseVerify(#[source] database::DatabaseError),
+    /// The listener could not bind or report its local address.
     #[error("HTTP listener failed to bind: {0}")]
     Bind(#[source] io::Error),
+    /// The HTTP server returned an I/O error.
     #[error("HTTP server failed: {0}")]
     Serve(#[source] io::Error),
+    /// A shutdown signal listener could not be installed or reported an error.
     #[error("shutdown signal listener failed: {0}")]
     Signal(#[source] io::Error),
+    /// Active HTTP connections outlasted the drain deadline.
     #[error("HTTP server shutdown exceeded its deadline")]
     DrainTimeout,
+    /// The database pool outlasted its shutdown deadline.
     #[error("database pool did not close before the shutdown deadline")]
     PoolCloseTimeout,
 }
 
-/// Apply the business and session schemas using the deployment database credentials.
+/// Apply business and session migrations using the deployment credentials.
+///
+/// Reads only the database configuration from `DATABASE_URL` and runs without an
+/// HTTP listener. Schema initialization requires migration privileges.
 ///
 /// # Errors
 ///
-/// Returns an error if DATABASE_URL is invalid or schema initialization fails.
+/// Returns [`ServerError::Config`] for invalid database settings,
+/// [`ServerError::DatabaseConnection`] if the pool cannot connect, or
+/// [`ServerError::DatabaseInitialize`] if migrations or schema checks fail.
+/// After successful initialization, returns [`ServerError::PoolCloseTimeout`]
+/// if the pool cannot close in time.
 pub async fn migrate() -> Result<(), ServerError> {
     let pool = connect(database_from_env()?).await?;
     let migration = database::initialize(&pool)
@@ -83,11 +112,19 @@ pub async fn migrate() -> Result<(), ServerError> {
     migration.and(close)
 }
 
-/// Verify dependencies, start the server and close the pool after graceful shutdown.
+/// Start serving HTTP after the configured database passes its startup checks.
+///
+/// Development startup applies migrations, while production startup verifies
+/// the schema with read-only queries. On shutdown, the server stops accepting
+/// new connections, drains active work within a deadline, and closes the pool.
 ///
 /// # Errors
 ///
-/// Returns an error when a dependency cannot start, the HTTP server fails, or shutdown times out.
+/// Returns [`ServerError::DatabaseConnection`] if the pool cannot connect,
+/// [`ServerError::DatabaseInitialize`] or [`ServerError::DatabaseVerify`] if
+/// startup checks fail, and [`ServerError::Bind`] if the listener cannot start.
+/// Serving or shutdown can return [`ServerError::Serve`], [`ServerError::Signal`],
+/// [`ServerError::DrainTimeout`], or [`ServerError::PoolCloseTimeout`].
 pub async fn serve(config: Config) -> Result<(), ServerError> {
     let options = config
         .database
@@ -99,6 +136,7 @@ pub async fn serve(config: Config) -> Result<(), ServerError> {
     result.and(close)
 }
 
+/// Open a pool with bounded acquisition and SQL statement logging disabled.
 async fn connect(options: PgConnectOptions) -> Result<PgPool, ServerError> {
     PgPoolOptions::new()
         .acquire_timeout(ACQUIRE_TIMEOUT)
@@ -107,12 +145,16 @@ async fn connect(options: PgConnectOptions) -> Result<PgPool, ServerError> {
         .map_err(|_| ServerError::DatabaseConnection)
 }
 
+/// Close the pool within the shutdown deadline.
 async fn close_pool(pool: &PgPool) -> Result<(), ServerError> {
     timeout(POOL_CLOSE_TIMEOUT, pool.close())
         .await
         .map_err(|_| ServerError::PoolCloseTimeout)
 }
 
+/// Prepare the schema and serve HTTP until a shutdown signal or I/O failure.
+///
+/// The caller owns the pool and closes it after this routine returns.
 async fn serve_with_pool(
     bind_addr: std::net::SocketAddr,
     environment: Environment,
@@ -168,11 +210,32 @@ async fn serve_with_pool(
     signal_result.and(drain_result)
 }
 
-/// Build the HTTP application around the shared PostgreSQL pool.
+/// Build the HTTP router with a shared PostgreSQL pool and default hash concurrency.
+///
+/// Supply the canonical HTTP or HTTPS origin expected in registration requests.
+/// The caller provides a pool whose schema is ready before accepting traffic.
+///
+/// # Examples
+///
+/// The router can be constructed with a lazy pool without opening a connection.
+///
+/// ```
+/// use latch::app;
+/// use sqlx::postgres::PgPoolOptions;
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), sqlx::Error> {
+/// let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/latch")?;
+/// let router = app::router(pool, "http://localhost:3000");
+/// # drop(router);
+/// # Ok(())
+/// # }
+/// ```
 pub fn router(pool: PgPool, origin: &str) -> Router {
     router_with_hash_concurrency(pool, origin, DEFAULT_HASH_CONCURRENCY)
 }
 
+/// Assemble readiness and registration routes with the chosen hash concurrency.
 fn router_with_hash_concurrency(pool: PgPool, origin: &str, hash_concurrency: usize) -> Router {
     Router::new()
         .route("/ready", get(ready))
@@ -187,6 +250,10 @@ fn router_with_hash_concurrency(pool: PgPool, origin: &str, hash_concurrency: us
         .layer(middleware::from_fn(trace_request))
 }
 
+/// Probe PostgreSQL within separate connection and query deadlines.
+///
+/// Reports a sanitized service-unavailable response if either step fails.
+/// Schema compatibility is checked separately at startup.
 async fn ready(State(pool): State<PgPool>) -> Result<Json<serde_json::Value>, HttpError> {
     let started = Instant::now();
     let Ok(Ok(mut connection)) = timeout(ACQUIRE_TIMEOUT, pool.acquire()).await else {
@@ -225,6 +292,10 @@ async fn ready(State(pool): State<PgPool>) -> Result<Json<serde_json::Value>, Ht
     Ok(Json(json!({"status": "ready"})))
 }
 
+/// Assign fresh request and trace identifiers and enforce the request deadline.
+///
+/// Logs matched route templates and sanitized error codes. Returns the request
+/// identifier on every response and prevents caching registration responses.
 async fn trace_request(mut request: Request, next: Next) -> Response {
     let request_id = Uuid::new_v4();
     let trace_id = Uuid::new_v4();

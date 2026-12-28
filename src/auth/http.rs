@@ -1,3 +1,9 @@
+//! Axum routing, request validation, and response mapping for registration.
+//!
+//! [`router`] installs [`check_request_headers`] before [`register`]. The handler
+//! converts [`RegistrationRequest`] into [`Registration`] and returns a
+//! [`UserResponse`] only after [`service::register`] succeeds.
+
 use std::{sync::Arc, time::Duration};
 
 use axum::{
@@ -18,16 +24,25 @@ use super::{
 };
 use crate::{app::RequestDeadline, error::HttpError};
 
+/// The route for creating a new user account.
 pub(crate) const REGISTER_PATH: &str = "/auth/register";
+/// The maximum accepted size of a registration request body in bytes.
 const MAX_REGISTRATION_BODY_BYTES: usize = 16 * 1024;
+/// Time reserved for returning the transaction outcome before the HTTP deadline.
 const TRANSACTION_RESPONSE_MARGIN: Duration = Duration::from_millis(100);
 
+/// Registration dependencies shared by the route handler.
 #[derive(Clone)]
 struct RegistrationState<S> {
+    /// The port that atomically creates the account and assigns its default role.
     store: S,
+    /// The bounded password hasher shared between requests.
     password_hasher: PasswordHasher,
 }
 
+/// Builds the registration route with the configured origin and body limit.
+///
+/// The application must provide the request deadline extension.
 pub(crate) fn router<S>(store: S, password_hasher: PasswordHasher, origin: &str) -> Router
 where
     S: RegistrationStore + Clone + Send + Sync + 'static,
@@ -45,6 +60,11 @@ where
         })
 }
 
+/// Checks the origin, CSRF header, and media type before a POST reaches the handler.
+///
+/// # Errors
+///
+/// Rejects missing, repeated, or invalid security headers and unsupported media types.
 async fn check_request_headers(
     State(origin): State<Arc<str>>,
     request: Request,
@@ -70,6 +90,7 @@ async fn check_request_headers(
     Ok(next.run(request).await)
 }
 
+/// Reads a header only when it occurs once and its value can be read as text.
 fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let values = headers.get_all(name);
     let mut values = values.iter();
@@ -77,6 +98,12 @@ fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> 
     values.next().is_none().then_some(value)
 }
 
+/// Validates the registration command and returns the new account after commit.
+///
+/// # Errors
+///
+/// Returns the HTTP error for an invalid body, rejected credentials, hashing failure,
+/// or an unsuccessful or unconfirmed database operation.
 async fn register<S>(
     State(state): State<RegistrationState<S>>,
     Extension(deadline): Extension<RequestDeadline>,
@@ -97,6 +124,7 @@ where
     Ok((StatusCode::CREATED, Json(UserResponse::from(user))))
 }
 
+/// Maps an Axum JSON rejection to a stable HTTP error.
 fn json_error(error: JsonRejection) -> HttpError {
     match error.status() {
         StatusCode::UNSUPPORTED_MEDIA_TYPE => HttpError::UnsupportedMediaType,
@@ -106,7 +134,9 @@ fn json_error(error: JsonRejection) -> HttpError {
     }
 }
 
+/// Maps registration field validation errors to their HTTP equivalents.
 impl From<InvalidRegistration> for HttpError {
+    /// Selects the HTTP error for the invalid field.
     fn from(error: InvalidRegistration) -> Self {
         match error {
             InvalidRegistration::Email => Self::InvalidEmail,
@@ -115,7 +145,9 @@ impl From<InvalidRegistration> for HttpError {
     }
 }
 
+/// Maps registration execution errors to their HTTP equivalents.
 impl From<RegistrationError> for HttpError {
+    /// Selects an HTTP error without exposing credential or database details.
     fn from(error: RegistrationError) -> Self {
         match error {
             RegistrationError::EmailConflict => Self::EmailConflict,

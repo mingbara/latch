@@ -1,11 +1,22 @@
+//! Validated input for creating an account.
+
 use super::{error::InvalidRegistration, policy};
 
+/// An account registration with a normalized email and the original password.
 pub(super) struct Registration {
+    /// The lowercase ASCII login email.
     email: String,
+    /// The validated password, including any whitespace.
     password: String,
 }
 
+/// Validates and consumes registration commands.
 impl Registration {
+    /// Validates the inputs and normalizes the email for storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns the invalid field if the email or password fails its policy.
     pub(super) fn new(email: &str, password: String) -> Result<Self, InvalidRegistration> {
         let email = email.trim();
         if !policy::valid_email(email) {
@@ -20,6 +31,7 @@ impl Registration {
         })
     }
 
+    /// Consumes the command and returns its email and password for registration.
     pub(super) fn into_parts(self) -> (String, String) {
         (self.email, self.password)
     }
@@ -27,6 +39,8 @@ impl Registration {
 
 #[cfg(test)]
 mod tests {
+    //! Check how registration transforms email and preserves password input.
+
     use super::*;
 
     #[test]

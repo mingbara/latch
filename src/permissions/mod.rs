@@ -1,4 +1,7 @@
 //! Permission codes defined by the database catalog.
+//!
+//! The catalog migration defines the persisted names. These constants provide
+//! the same codes to application code and integration tests.
 
 /// Read the public data of users.
 pub const USERS_READ: &str = "users.read";

@@ -1,3 +1,5 @@
+//! Bounded Argon2id password hashing on Tokio blocking workers.
+
 use std::{sync::Arc, time::Instant};
 
 use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, Version, password_hash::SaltString};
@@ -6,18 +8,35 @@ use tokio::{sync::Semaphore, task::spawn_blocking};
 
 use super::error::RegistrationError;
 
+/// Limits the number of queued and running password hashes across requests.
 #[derive(Clone)]
 pub(crate) struct PasswordHasher {
+    /// The shared permits held until the blocking tasks finish.
     slots: Arc<Semaphore>,
 }
 
+/// Manages hashing capacity and runs password hashing off the async executor.
 impl PasswordHasher {
+    /// Creates a hasher with the configured number of concurrent slots.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the slot count exceeds Tokio’s semaphore limit.
     pub(crate) fn new(concurrency: usize) -> Self {
         Self {
             slots: Arc::new(Semaphore::new(concurrency)),
         }
     }
 
+    /// Hashes the original password on a blocking worker and returns its PHC string.
+    ///
+    /// The worker owns its permit. If the request times out, the running hash
+    /// still counts toward the concurrency limit until the worker finishes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a capacity error when no slot is available, or a hashing error if
+    /// salt generation, Argon2id, or the blocking task fails.
     pub(super) async fn hash(&self, password: String) -> Result<String, RegistrationError> {
         let permit = self
             .slots
@@ -51,6 +70,11 @@ impl PasswordHasher {
     }
 }
 
+/// Hashes the password with Argon2id and a fresh 16-byte salt from the OS.
+///
+/// # Errors
+///
+/// Returns a hashing error if salt generation, salt encoding, or Argon2id fails.
 fn hash_password(password: &str) -> Result<String, RegistrationError> {
     let mut salt = [0_u8; 16];
     OsRng
@@ -66,6 +90,8 @@ fn hash_password(password: &str) -> Result<String, RegistrationError> {
 
 #[cfg(test)]
 mod tests {
+    //! Check encoded hash parameters, salt freshness, and capacity limits.
+
     use super::*;
     use argon2::{PasswordHash, PasswordVerifier};
 

@@ -1,3 +1,5 @@
+//! Disposable PostgreSQL fixtures for integration tests.
+
 use std::future::Future;
 
 use sqlx::{
@@ -6,8 +8,19 @@ use sqlx::{
 };
 use uuid::Uuid;
 
+/// Result shared by asynchronous fixtures and integration tests.
 pub type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
+/// Run a test against a fresh PostgreSQL database and drop it afterward.
+///
+/// `TEST_DATABASE_URL` must name the dedicated `latch_test` control database
+/// and use a role that can create databases. The test receives a randomly named
+/// database created from `template0`. Cleanup also runs if the test task panics.
+///
+/// # Errors
+///
+/// Returns an error if settings are missing or invalid, the database cannot be
+/// created or dropped, or the test task fails or panics.
 pub async fn with_test_database<Fut>(test: impl FnOnce(PgConnectOptions) -> Fut) -> TestResult
 where
     Fut: Future<Output = TestResult> + Send + 'static,

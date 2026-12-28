@@ -1,3 +1,5 @@
+//! PostgreSQL transactions for creating accounts with their default role.
+
 use std::{future::Future, time::Duration};
 
 use sqlx::PgPool;
@@ -11,12 +13,23 @@ use crate::{
 
 use super::{error::RegistrationError, service::RegistrationStore};
 
+/// The number of additional attempts allowed after a confirmed abort.
 const MAX_RETRIES: u32 = 2;
 
+/// Implements atomic registration using a shared PostgreSQL pool.
 #[derive(Clone)]
-pub(crate) struct PgRegistration(pub(crate) PgPool);
+pub(crate) struct PgRegistration(
+    /// The pool used to begin each registration transaction.
+    pub(crate) PgPool,
+);
 
+/// Persists accounts and their default role in the same transaction.
 impl RegistrationStore for PgRegistration {
+    /// Assigns an account UUID and reuses it for any permitted transaction retries.
+    ///
+    /// # Errors
+    ///
+    /// Reports an email conflict, an unavailable database operation, or an unconfirmed commit.
     async fn register(
         &self,
         email: &str,
@@ -32,12 +45,25 @@ impl RegistrationStore for PgRegistration {
     }
 }
 
+/// The outcome of a failed transaction attempt and whether it permits a retry.
 enum AttemptError {
+    /// PostgreSQL aborted the transaction with a retryable error.
     RolledBack,
-    Rejected(RegistrationError),
+    /// A terminal error for this registration request.
+    Rejected(
+        /// The error returned without replaying the operation.
+        RegistrationError,
+    ),
 }
 
+/// Executes an individual registration transaction.
 impl PgRegistration {
+    /// Inserts the account, assigns its default role, and commits before the deadline.
+    ///
+    /// # Errors
+    ///
+    /// Reports a confirmed retryable abort, an email conflict, a storage failure,
+    /// or an unconfirmed commit.
     async fn register_once(
         &self,
         user_id: Uuid,
@@ -86,6 +112,10 @@ impl PgRegistration {
     }
 }
 
+/// Classifies commit errors according to whether PostgreSQL confirmed the outcome.
+///
+/// A connection failure can occur after the server commits. Treat that outcome
+/// as [`RegistrationError::OutcomeUnknown`] so the retry loop does not replay the write.
 fn commit_failure(error: &sqlx::Error) -> AttemptError {
     let code = error.as_database_error().and_then(|error| error.code());
     match code.as_deref() {
@@ -98,10 +128,20 @@ fn commit_failure(error: &sqlx::Error) -> AttemptError {
     }
 }
 
+/// Recognizes PostgreSQL serialization failure and deadlock SQLSTATEs.
 fn retryable(code: Option<&str>) -> bool {
     matches!(code, Some("40001" | "40P01"))
 }
 
+/// Applies bounded backoff with jitter to confirmed retryable transaction aborts.
+///
+/// The first attempt and every retry share the same deadline. The final
+/// trace records the total duration and retry count without credential data.
+///
+/// # Errors
+///
+/// Returns the terminal registration error or an unavailable error when the
+/// retry limit or deadline is reached.
 async fn retry_registration<Fut>(
     deadline: Instant,
     mut attempt: impl FnMut() -> Fut,
@@ -157,6 +197,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    //! Simulate a lost commit response to check retry safety.
+
     use std::future::ready;
 
     use super::*;

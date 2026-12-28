@@ -1,8 +1,17 @@
+//! PostgreSQL writes owned by the users module.
+
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::User;
 
+/// Inserts an account through the caller’s connection and returns its public fields.
+///
+/// An email conflict produces no row. The caller controls the transaction.
+///
+/// # Errors
+///
+/// Propagates database failures while writing or reading the inserted row.
 pub(crate) async fn insert(
     connection: &mut PgConnection,
     id: Uuid,

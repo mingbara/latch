@@ -1,3 +1,5 @@
+//! PostgreSQL integration checks for schema startup, seed data, and constraints.
+
 mod common;
 
 use latch::{
@@ -18,6 +20,7 @@ async fn initializes_a_fresh_database_and_preserves_it_on_restart() -> TestResul
     with_test_database(check_database).await
 }
 
+/// Exercise startup from an empty database through a restart and read-only verification.
 async fn check_database(options: PgConnectOptions) -> TestResult {
     let pool = PgPoolOptions::new().connect_with(options.clone()).await?;
     assert!(matches!(
@@ -100,6 +103,7 @@ async fn check_database(options: PgConnectOptions) -> TestResult {
     Ok(())
 }
 
+/// Check the account and role constraints using direct operations on the test schema.
 async fn check_constraints(pool: &PgPool) -> TestResult {
     let insert_user = "INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'fixture')";
     let user = Uuid::new_v4();
@@ -200,6 +204,7 @@ async fn check_constraints(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
+/// Assert that a rejected PostgreSQL statement reports the expected SQLSTATE.
 fn assert_sqlstate(result: Result<PgQueryResult, sqlx::Error>, expected: &str) {
     let error = result.expect_err("the statement should violate a database constraint");
     assert_eq!(

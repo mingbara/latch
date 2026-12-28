@@ -4,6 +4,8 @@
 
 ## 已完成
 
+- 已補齊公開與私有項目的英文 rustdoc。[README 閱讀指南](../README.md#閱讀英文-rustdoc)從註冊範例說明如何追蹤 Model、trait、實作和錯誤轉換。
+
 - 註冊流程已按職責拆分 `auth/model.rs`、`dto.rs`、`error.rs` 與 `policy.rs`，User 移至 `users/model.rs`。開發指引已將架構審查納入每次 review。
 
 - 建立分階段開發、審查、測試、提交與交接規則。
@@ -19,6 +21,8 @@
 
 ## 決策
 
+- Rustdoc 使用英文，專案指引與交接維持繁體中文。新增或修改程式時同步維護說明，依[第 7 節](spec.md#設定與品質檢查)檢查私有項目、文件連結和範例。階段 3 起沿用這些檢查。
+
 - 業務型別依功能獨立放在 model.rs，業務錯誤集中於各模組的 error.rs，共用 HTTP 錯誤格式留在 src/error.rs。依[架構審查清單](spec.md#每次變更的架構審查)檢查實際的依賴與失敗路徑，按需建檔。
 
 - 階段 2 設定 `HASH_CONCURRENCY` 預設 2，允許 1–32。blocking 工作持有許可直到運算結束，容量用完回 503。註冊 body 上限 16 KiB。交易共用 HTTP 截止時間並預留 100 ms 回應，已回滾的 40001、40P01 最多重試兩次，提交結果不明記錄 outcome_unknown 並拒絕重播。
@@ -29,6 +33,10 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+
+- 2026-12-28　**架構審查通過**。對照 `addcf88`，從設定載入、啟動到註冊的 DTO、Model、policy、service 及 `RegistrationStore`，確認 users 和 roles 共用交易、HTTP 錯誤轉換與關閉流程均未改動。複核已修正的提交結果不明說明，保證範圍限於伺服器的自動重試。確認 auth → http → register 的產出頁面可導覽。
+
+- 2026-12-28　補寫英文 rustdoc，範圍含程式入口、公開 API、私有模組和測試輔助函式。以註冊流程核對文件與程式的依賴、交易及錯誤邊界，維持階段 2 的行為。
 
 - 2026-12-28　**架構審查通過**。比對 `0c43de7` 的註冊流程，初審發現 HTTP 直接建立 PostgreSQL adapter 和雜湊器，已移至 `src/app.rs`。複核確認 `RegistrationRequest` 經 `TryFrom` 產生合法命令，核心無框架依賴，users 和 roles 仍共用同一筆交易，HTTP 錯誤映射與公開欄位維持原契約。未發現未解決的架構問題。
 
@@ -53,6 +61,8 @@
 3. 用專用測試庫跑第 7 節冒煙及並行測試，驗證登入失敗不洩漏帳號狀態、改密碼後多裝置舊 Cookie 無效。管理員提升仍留階段 4。
 
 ## 驗證結果
+
+- 2026-12-28　英文 rustdoc 初次嚴格建置發現 `ServerError` 和 `ConfigError` 成員缺少文件，補齊後 `RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps` 及加上 `--document-private-items` 的版本均通過。`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings` 通過。`cargo test --all-targets` 通過 14 個單元測試與 9 個整合測試，使用隔離 PostgreSQL 17。`cargo test --doc` 通過 1 個 `app::router` 範例。
 
 - 2026-12-28　分檔重構後 `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --all-targets`、`cargo doc --no-deps --quiet` 通過。14 個單元測試與 9 個整合測試全過，資料庫測試使用本機隔離 PostgreSQL 17。未變更 migration。
 

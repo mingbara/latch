@@ -1,3 +1,5 @@
+//! Latch HTTP server and standalone schema migration command.
+
 use std::{env, process::ExitCode};
 
 use latch::{app, config::Config};
@@ -5,6 +7,9 @@ use tracing_subscriber::{
     EnvFilter, Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
 };
 
+/// Configure application-only tracing and dispatch the server or migration command.
+///
+/// Invalid arguments and startup failures produce a nonzero exit status.
 #[tokio::main]
 async fn main() -> ExitCode {
     let level = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));

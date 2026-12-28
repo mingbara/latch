@@ -1,4 +1,7 @@
-//! Environment settings validated before the server starts.
+//! Startup configuration for the HTTP server and database migrations.
+//!
+//! Database connection options are parsed separately so the migration command
+//! can run with only its PostgreSQL credentials.
 
 use std::{env, net::SocketAddr};
 
@@ -6,56 +9,84 @@ use sqlx::postgres::PgConnectOptions;
 use thiserror::Error;
 use url::{Host, Url};
 
+/// IPv4 loopback listener used when `BIND_ADDR` is unset.
 const DEFAULT_BIND_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 3000);
+/// Number of simultaneous password hashes allowed by default.
 pub(crate) const DEFAULT_HASH_CONCURRENCY: usize = 2;
 
 /// Determines whether server startup may manage the database schema.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Environment {
+    /// Apply migrations at startup and permit a loopback HTTP origin.
     Development,
+    /// Verify the schema at startup and require an HTTPS origin and secure cookies.
     Production,
 }
 
-/// Validated process settings.
+/// Validated environment settings for a single server process.
+///
+/// Settings are read once before the listener starts.
 pub struct Config {
+    /// Parsed PostgreSQL options, which may contain credentials.
     pub(crate) database: PgConnectOptions,
+    /// Local socket address for the HTTP listener.
     pub(crate) bind_addr: SocketAddr,
+    /// Startup mode governing schema initialization and secure transport requirements.
     pub(crate) environment: Environment,
+    /// Canonical browser origin used by the CSRF check.
     pub(crate) origin: String,
+    /// Whether session cookies must have the Secure attribute.
     cookie_secure: bool,
+    /// Maximum number of blocking password hash tasks.
     pub(crate) hash_concurrency: usize,
 }
 
 /// Invalid or missing startup settings.
 #[derive(Debug, Error)]
 pub enum ConfigError {
+    /// The database URL is unset or empty.
     #[error("DATABASE_URL is required")]
     MissingDatabaseUrl,
+    /// The database URL is malformed, uses another scheme, or contains invalid Unicode.
     #[error("DATABASE_URL must be a valid PostgreSQL URL")]
     InvalidDatabaseUrl,
+    /// The bind address is not a socket address with a numeric IP and port.
     #[error("BIND_ADDR must be a valid IP address and port")]
     InvalidBindAddr,
+    /// The application environment is neither development nor production.
     #[error("APP_ENV must be development or production")]
     InvalidAppEnvironment,
+    /// No browser origin is configured.
     #[error("APP_ORIGIN is required")]
     MissingOrigin,
+    /// The browser origin is not a canonical HTTP or HTTPS origin.
     #[error("APP_ORIGIN must be a canonical HTTP or HTTPS origin")]
     InvalidOrigin,
+    /// The cookie setting is not the literal `true` or `false`.
     #[error("COOKIE_SECURE must be true or false")]
     InvalidCookieSecure,
+    /// The hash concurrency is not an integer in the inclusive range 1 to 32.
     #[error("HASH_CONCURRENCY must be an integer from 1 to 32")]
     InvalidHashConcurrency,
+    /// An HTTP origin or an insecure cookie setting was used outside loopback development.
     #[error("HTTP origins and insecure cookies require development mode and a loopback origin")]
     InsecureSettings,
 }
 
+/// Parses environment values and exposes settings used by HTTP callers.
 impl Config {
-    /// Read and validate process settings.
+    /// Read and validate process settings without opening a database connection.
+    ///
+    /// `DATABASE_URL` and `APP_ORIGIN` are required. Defaults use production
+    /// mode, secure cookies, `127.0.0.1:3000`, and two concurrent password hashes.
+    /// HTTP origins and insecure cookies require explicit development mode and a
+    /// loopback origin.
     ///
     /// # Errors
     ///
-    /// Returns a settings error when a required value is missing or a supplied value is invalid.
+    /// Returns a [`ConfigError`] if a required setting is missing, a setting is
+    /// malformed, or the environment, origin, and cookie settings conflict.
     pub fn from_env() -> Result<Self, ConfigError> {
         let database = database_from_env()?;
         let bind_addr = optional_env("BIND_ADDR", ConfigError::InvalidBindAddr)?;
@@ -74,16 +105,17 @@ impl Config {
         )
     }
 
-    /// Return the origin browsers must send on state-changing requests.
+    /// Return the exact browser origin accepted by the state-changing request checks.
     pub fn origin(&self) -> &str {
         &self.origin
     }
 
-    /// Return whether session cookies require HTTPS.
+    /// Return whether the session cookie policy requires the Secure attribute.
     pub fn cookie_secure(&self) -> bool {
         self.cookie_secure
     }
 
+    /// Validate supplied values and apply defaults to missing optional settings.
     fn parse(
         database: PgConnectOptions,
         bind_addr: Option<&str>,
@@ -135,6 +167,7 @@ impl Config {
     }
 }
 
+/// Parse a hash concurrency limit between 1 and 32, or use the default.
 fn parse_hash_concurrency(value: Option<&str>) -> Result<usize, ConfigError> {
     match value {
         None => Ok(DEFAULT_HASH_CONCURRENCY),
@@ -146,12 +179,19 @@ fn parse_hash_concurrency(value: Option<&str>) -> Result<usize, ConfigError> {
     }
 }
 
+/// Read PostgreSQL connection settings without loading other server variables.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::MissingDatabaseUrl`] for an unset or empty value and
+/// [`ConfigError::InvalidDatabaseUrl`] for malformed input.
 pub(crate) fn database_from_env() -> Result<PgConnectOptions, ConfigError> {
     let value = optional_env("DATABASE_URL", ConfigError::InvalidDatabaseUrl)?
         .ok_or(ConfigError::MissingDatabaseUrl)?;
     parse_database(&value)
 }
 
+/// Read an optional Unicode environment variable and preserve the error for invalid encoding.
 fn optional_env(name: &str, invalid: ConfigError) -> Result<Option<String>, ConfigError> {
     match env::var(name) {
         Ok(value) => Ok(Some(value)),
@@ -160,6 +200,7 @@ fn optional_env(name: &str, invalid: ConfigError) -> Result<Option<String>, Conf
     }
 }
 
+/// Parse a PostgreSQL URL and report failures without exposing the supplied value.
 fn parse_database(value: &str) -> Result<PgConnectOptions, ConfigError> {
     if value.is_empty() {
         return Err(ConfigError::MissingDatabaseUrl);
@@ -172,8 +213,10 @@ fn parse_database(value: &str) -> Result<PgConnectOptions, ConfigError> {
 
 #[cfg(test)]
 mod tests {
+    //! Configuration checks that avoid modifying the process environment.
     use super::*;
 
+    /// Parse server settings with a fixed test URL and the default hash concurrency.
     fn parse(
         bind_addr: Option<&str>,
         environment: Option<&str>,

@@ -269,9 +269,14 @@ CurrentUser 不實作從客戶端輸入反序列化的功能，不含憑證、�
 cargo sqlx migrate run
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items
 cargo test --all-targets
+cargo test --doc
+RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items
 cargo run --bin server
 ```
+
+Rustdoc 使用英文。Clippy 檢查函式庫與執行檔的私有項目是否有文件，審查時再核對說明與實作。以 `cargo test --doc` 單獨驗證範例，產生文件時包含私有項目，並將警告與缺少公開文件視為錯誤。閱讀方式見 [README](../README.md#閱讀英文-rustdoc)。
 
 ### 冒煙測試
 

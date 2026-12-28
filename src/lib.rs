@@ -1,4 +1,24 @@
-//! Application composition and startup configuration for Latch.
+//! Latch serves account registration and database readiness checks over HTTP.
+//!
+//! # Starting the server
+//!
+//! The server reads [`config::Config::from_env`] and passes the validated settings
+//! to [`app::serve`]. Development startup calls [`database::initialize`]. Production
+//! startup calls [`database::verify`] after a separate `server --migrate` run.
+//! Use [`app::router`] to exercise the HTTP routes with an existing pool.
+//!
+//! # Following a registration
+//!
+//! 1. The HTTP handler checks the request and converts its JSON fields into
+//!    a validated registration command.
+//! 2. The service hashes the password before requesting a database transaction.
+//! 3. The PostgreSQL adapter inserts the account and assigns the default
+//!    [`roles::USER_ROLE_ID`] in one transaction.
+//! 4. The handler returns public account fields. Registration creates no session.
+//!
+//! Run `cargo doc --no-deps --document-private-items --open` to explore the
+//! internal modules. Start with `auth::http`, then follow `auth::service` to
+//! the `RegistrationStore` implementation in `auth::postgres`.
 
 pub mod app;
 mod auth;

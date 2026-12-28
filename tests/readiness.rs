@@ -1,3 +1,5 @@
+//! HTTP checks for PostgreSQL readiness and sanitized error responses.
+
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header::ALLOW},

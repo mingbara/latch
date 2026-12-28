@@ -1,3 +1,5 @@
+//! Registration HTTP contract and PostgreSQL transaction integration tests.
+
 mod common;
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
@@ -15,7 +17,9 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// Browser origin accepted by the test router.
 const ORIGIN: &str = "https://latch.example.test";
+/// Test password with Unicode characters and significant surrounding spaces.
 const PASSWORD: &str = "  登入測試-long-password  ";
 
 #[tokio::test]
@@ -234,6 +238,7 @@ async fn registration_rejects_invalid_input_and_untrusted_origins() -> TestResul
     .await
 }
 
+/// Send a registration request with JSON and valid origin and CSRF headers.
 async fn register(router: &Router, body: Value) -> Result<Response, axum::http::Error> {
     let request = registration_request(
         &body.to_string(),
@@ -248,6 +253,7 @@ async fn register(router: &Router, body: Value) -> Result<Response, axum::http::
         .expect("infallible router"))
 }
 
+/// Build a registration request with independently configurable security headers.
 fn registration_request(
     body: &str,
     content_type: &str,
@@ -264,11 +270,13 @@ fn registration_request(
     request.body(Body::from(body.to_owned()))
 }
 
+/// Read and parse a JSON response with a 4 KiB body limit.
 async fn json_body(response: Response) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
     let body = to_bytes(response.into_body(), 4096).await?;
     Ok(serde_json::from_slice(&body)?)
 }
 
+/// Count the accounts committed to the isolated test database.
 async fn account_count(pool: &PgPool) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar("SELECT count(*) FROM users")
         .fetch_one(pool)

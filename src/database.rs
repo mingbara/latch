@@ -1,4 +1,7 @@
-//! Schema initialization and startup checks.
+//! PostgreSQL schema initialization and read-only verification.
+//!
+//! Business migrations are embedded in the binary. Session schema creation is
+//! handled by the PostgreSQL session store.
 
 use sqlx::{
     Column, Executor, PgPool, Statement, TypeInfo,
@@ -7,9 +10,12 @@ use sqlx::{
 use thiserror::Error;
 use tower_sessions_sqlx_store::PostgresStore;
 
+/// Embedded business migrations shared by initialization and verification.
 static MIGRATOR: Migrator = sqlx::migrate!();
 
-/// Database startup failures.
+/// Database schema startup failures with application-safe display messages.
+///
+/// Wrapped database errors remain available through the source chain.
 #[derive(Debug, Error)]
 pub enum DatabaseError {
     /// The SQLx business migration failed.
@@ -35,11 +41,16 @@ pub enum DatabaseError {
     SessionColumnTypes,
 }
 
-/// Apply business migrations and initialize the PostgreSQL session store.
+/// Apply business migrations, initialize the session store, and verify both schemas.
+///
+/// The supplied pool must connect with privileges to perform both schema
+/// initialization steps. Each step can be rerun after a prior successful run.
 ///
 /// # Errors
 ///
-/// Returns an error if a migration fails or verification detects an incompatible schema.
+/// Returns [`DatabaseError::BusinessMigration`] if business migration fails,
+/// [`DatabaseError::SessionMigration`] if session setup fails, or an error from
+/// [`verify`] if the resulting database does not pass verification.
 pub async fn initialize(pool: &PgPool) -> Result<(), DatabaseError> {
     MIGRATOR
         .run(pool)
@@ -52,12 +63,20 @@ pub async fn initialize(pool: &PgPool) -> Result<(), DatabaseError> {
     verify(pool).await
 }
 
-/// Check that the database has the migrations and session columns this version needs.
+/// Verify migration history and required schema projections without changing the database.
+///
+/// Checks the embedded migration versions and checksums, verifies that the
+/// runtime account can query the required business columns, and checks the
+/// names and types of the session columns selected by the session store.
 ///
 /// # Errors
 ///
-/// Returns an error if the migration history or session schema cannot be read,
-/// or if a required migration or session column is incompatible.
+/// Returns [`DatabaseError::BusinessHistory`] if acquiring a connection or
+/// reading migration history fails, or [`DatabaseError::BusinessVersion`] if a
+/// migration is dirty, required but missing, or recorded with a different checksum.
+/// Returns [`DatabaseError::BusinessSchema`] or [`DatabaseError::SessionSchema`]
+/// if a required projection is inaccessible, and [`DatabaseError::SessionColumnTypes`]
+/// if the selected session columns have unexpected types.
 pub async fn verify(pool: &PgPool) -> Result<(), DatabaseError> {
     let mut connection = pool
         .acquire()

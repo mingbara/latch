@@ -1,4 +1,10 @@
 //! Account registration and its HTTP boundary.
+//!
+//! The [HTTP layer](self::http) validates the request and passes the
+//! command to the [registration service](service::register). The service hashes
+//! the password before invoking the [persistence port](service::RegistrationStore).
+//! The [PostgreSQL adapter](postgres::PgRegistration) commits the account and its
+//! default role assignment in one transaction.
 
 mod dto;
 mod error;
