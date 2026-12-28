@@ -58,6 +58,10 @@
 
 ## 工作紀錄
 
+- 2026-12-29　**架構審查**　已將六項必查問題寫入 [AGENTS.md](../AGENTS.md#模組設計與架構審查) 和[規格第 7 節](spec.md#每次變更的架構審查)。以 HTTP 反向依賴 app 及快取路徑重複維護為例，要求後續審查逐項提供依據。僅變更文件，未改動執行流程或資料邊界。`git diff --check` 通過，另用 `sed` 和 `grep -Fq` 確認兩份文件的六項名稱、原四項檢查及章節連結。
+
+- 2026-12-29　開始將 app 拆分時發現的審查缺口納入開發指引與規格第 7 節，涵蓋組裝層及本次差異以外的相關程式碼。
+
 - 2026-12-29　**架構審查通過**。依規格第 2、5、6、7 節對照拆分前後的 `serve`、`build_router`、`trace_request` 和 `serve_with_pool`。16 個業務端點沿用原 adapter 和驗權順序，auth、users、roles 的 Handler 改從 request 取得期限。資料擁有權、交易、錯誤映射及關閉順序維持不變。已移除重複的快取路徑清單，未發現阻礙交付的問題。
 
 - 2026-12-29　透過 `nix develop --offline` 使用 Cargo 與 PostgreSQL 17.12。拆分前以 `TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58639/latch_test cargo test --locked --offline --test readiness` 確認新增的快取斷言與原有行為一致，3 項通過。
