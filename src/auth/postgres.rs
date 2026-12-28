@@ -9,12 +9,12 @@ use crate::{
     users::{self, User},
 };
 
-use super::service::{RegistrationError, RegistrationStore};
+use super::{error::RegistrationError, service::RegistrationStore};
 
 const MAX_RETRIES: u32 = 2;
 
 #[derive(Clone)]
-pub(super) struct PgRegistration(pub(super) PgPool);
+pub(crate) struct PgRegistration(pub(crate) PgPool);
 
 impl RegistrationStore for PgRegistration {
     async fn register(

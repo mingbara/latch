@@ -8,69 +8,41 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
-use time::OffsetDateTime;
-use uuid::Uuid;
 
 use super::{
+    dto::{RegistrationRequest, UserResponse},
+    error::{InvalidRegistration, RegistrationError},
+    model::Registration,
     password::PasswordHasher,
-    postgres::PgRegistration,
-    service::{self, InvalidRegistration, Registration, RegistrationError},
+    service::{self, RegistrationStore},
 };
-use crate::{app::RequestDeadline, error::HttpError, users::User};
+use crate::{app::RequestDeadline, error::HttpError};
 
 pub(crate) const REGISTER_PATH: &str = "/auth/register";
 const MAX_REGISTRATION_BODY_BYTES: usize = 16 * 1024;
 const TRANSACTION_RESPONSE_MARGIN: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
-struct RegistrationState {
-    store: PgRegistration,
+struct RegistrationState<S> {
+    store: S,
     password_hasher: PasswordHasher,
 }
 
-pub(crate) fn router(pool: PgPool, origin: &str, hash_concurrency: usize) -> Router {
+pub(crate) fn router<S>(store: S, password_hasher: PasswordHasher, origin: &str) -> Router
+where
+    S: RegistrationStore + Clone + Send + Sync + 'static,
+{
     Router::new()
-        .route(REGISTER_PATH, post(register))
+        .route(REGISTER_PATH, post(register::<S>))
         .layer(DefaultBodyLimit::max(MAX_REGISTRATION_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(
             Arc::<str>::from(origin),
             check_request_headers,
         ))
         .with_state(RegistrationState {
-            store: PgRegistration(pool),
-            password_hasher: PasswordHasher::new(hash_concurrency),
+            store,
+            password_hasher,
         })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, untagged)]
-enum RegistrationRequest {
-    Object { email: String, password: String },
-}
-
-#[derive(Serialize)]
-struct UserResponse {
-    id: Uuid,
-    email: String,
-    is_active: bool,
-    #[serde(with = "time::serde::rfc3339")]
-    created_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339")]
-    updated_at: OffsetDateTime,
-}
-
-impl From<User> for UserResponse {
-    fn from(user: User) -> Self {
-        Self {
-            id: user.id,
-            email: user.email,
-            is_active: user.is_active,
-            created_at: user.created_at.to_offset(time::UtcOffset::UTC),
-            updated_at: user.updated_at.to_offset(time::UtcOffset::UTC),
-        }
-    }
 }
 
 async fn check_request_headers(
@@ -105,30 +77,23 @@ fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> 
     values.next().is_none().then_some(value)
 }
 
-async fn register(
-    State(state): State<RegistrationState>,
+async fn register<S>(
+    State(state): State<RegistrationState<S>>,
     Extension(deadline): Extension<RequestDeadline>,
     json: Result<Json<RegistrationRequest>, JsonRejection>,
-) -> Result<impl IntoResponse, HttpError> {
-    let Json(RegistrationRequest::Object { email, password }) = json.map_err(json_error)?;
-    let registration = Registration::new(&email, password).map_err(|error| match error {
-        InvalidRegistration::Email => HttpError::InvalidEmail,
-        InvalidRegistration::Password => HttpError::InvalidPassword,
-    })?;
+) -> Result<impl IntoResponse, HttpError>
+where
+    S: RegistrationStore + Clone + Send + Sync + 'static,
+{
+    let Json(request) = json.map_err(json_error)?;
+    let registration = Registration::try_from(request)?;
     let user = service::register(
         &state.store,
         async |password| state.password_hasher.hash(password).await,
         registration,
         deadline.0 - TRANSACTION_RESPONSE_MARGIN,
     )
-    .await
-    .map_err(|error| match error {
-        RegistrationError::EmailConflict => HttpError::EmailConflict,
-        RegistrationError::Unavailable => HttpError::DatabaseUnavailable,
-        RegistrationError::OutcomeUnknown => HttpError::OutcomeUnknown,
-        RegistrationError::HashCapacity => HttpError::CapacityUnavailable,
-        RegistrationError::HashFailed => HttpError::Internal,
-    })?;
+    .await?;
     Ok((StatusCode::CREATED, Json(UserResponse::from(user))))
 }
 
@@ -141,20 +106,23 @@ fn json_error(error: JsonRejection) -> HttpError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl From<InvalidRegistration> for HttpError {
+    fn from(error: InvalidRegistration) -> Self {
+        match error {
+            InvalidRegistration::Email => Self::InvalidEmail,
+            InvalidRegistration::Password => Self::InvalidPassword,
+        }
+    }
+}
 
-    #[test]
-    fn registration_json_requires_exactly_the_documented_object_fields() {
-        let valid = r#"{"email":"test@example.test","password":" whitespace kept "}"#;
-        assert!(serde_json::from_str::<RegistrationRequest>(valid).is_ok());
-        for invalid in [
-            r#"["test@example.test"," whitespace kept "]"#,
-            r#"{"email":"test@example.test","email":"other@example.test","password":" whitespace kept "}"#,
-            r#"{"email":"test@example.test","password":" whitespace kept ","role_ids":[]}"#,
-        ] {
-            assert!(serde_json::from_str::<RegistrationRequest>(invalid).is_err());
+impl From<RegistrationError> for HttpError {
+    fn from(error: RegistrationError) -> Self {
+        match error {
+            RegistrationError::EmailConflict => Self::EmailConflict,
+            RegistrationError::Unavailable => Self::DatabaseUnavailable,
+            RegistrationError::OutcomeUnknown => Self::OutcomeUnknown,
+            RegistrationError::HashCapacity => Self::CapacityUnavailable,
+            RegistrationError::HashFailed => Self::Internal,
         }
     }
 }

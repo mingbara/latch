@@ -46,24 +46,34 @@
 flowchart TD
     App["app 組裝"] --> Web["Axum 與 CLI"]
     App --> Pg["PostgreSQL 實作"]
+    Web --> DTO["HTTP DTO"]
+    DTO --> Model["業務型別"]
     Web --> Use["應用服務"]
-    Use --> Policy["純 Rust 領域規則"]
+    Use --> Model
+    Model --> Policy["純 Rust 領域規則"]
+    Use --> Policy
     Use --> Port["用例需要的儲存契約"]
     Pg --> Port
 ```
 
-每個功能在自己的目錄內演進。以 roles 為例，先從以下幾個檔案開始，短小的型別可留在使用處。
+每個功能在自己的目錄內依職責分檔。業務型別即使短小，也放在該功能的 `model.rs`。下表以 roles 為例，auth、users、permissions 採用相同慣例。只在有對應職責時建立檔案，無須預建空模組。
 
 | 位置 | 責任與限制 |
 |---|---|
-| src/roles/mod.rs | 只匯出需要跨模組使用的命令、結果與函式。其他項目保持私有 |
-| src/roles/http.rs | 路由、Handler、請求與回應 DTO。解析 UUID、檢查欄位、轉為合法命令。變大後才拆 routes.rs、handler.rs、dto.rs |
+| src/roles/mod.rs | 宣告子模組，僅對外匯出必要的型別、常數與操作，限制可見範圍 |
+| src/roles/model.rs | 業務資料、命令、結果與值物件。建構函式可呼叫純規則，確保型別建立時符合必要條件 |
+| src/roles/dto.rs | HTTP 請求與回應格式、序列化設定、DTO 與業務型別間的轉換。回應只列出契約允許的欄位 |
+| src/roles/error.rs | 模組的驗證錯誤與業務錯誤。以用例需要的語意描述失敗，避免依賴 HTTP 狀態碼或 SQLx 錯誤 |
+| src/roles/http.rs | 路由、Handler、HTTP 輸入與標頭檢查、呼叫用例、選擇回應狀態，將業務錯誤轉成共用的 HttpError |
 | src/roles/service.rs | Application Service 編排用例，定義需要的窄介面、操作順序與原子性。接受操作者 ID 和命令，回傳業務結果 |
 | src/roles/policy.rs | 只依賴型別化資料，決定能否委派、是否保留 Admin。初期用純函式，出現多套可替換規則才採 Strategy |
-| src/roles/postgres.rs | Repository adapter。封裝 SQLx、資料列映射、鎖、交易與資料庫錯誤轉換。可沿用既有 repository.rs 名稱，兩者擇一 |
-| src/app.rs、state.rs、config.rs、error.rs | 組裝依賴、解析設定、映射 HTTP 錯誤。禁止把整個 AppState 傳進核心 |
+| src/roles/postgres.rs | PostgreSQL adapter。封裝 SQLx、私有查詢列（Row）、列映射、鎖、交易與資料庫錯誤轉換 |
+| src/error.rs | 共用 HttpError，統一 HTTP 狀態碼、穩定錯誤代碼與安全的 JSON 訊息 |
+| src/app.rs、state.rs、config.rs | 組裝依賴、管理狀態、解析設定。禁止把整個 AppState 傳進核心 |
 | src/extractors/、src/auth/session.rs | 身分與權限的 HTTP 整合，詳見 2.1 |
 | migrations/、tests/ | schema、種子與跨模組驗收。純規則測試放在所屬模組 |
+
+**型別與錯誤邊界**　以註冊為例，`auth/dto.rs` 定義 RegistrationRequest、UserResponse，`auth/model.rs` 定義 Registration，`users/model.rs` 定義 User。資料庫查詢列留在 adapter 內。驗證與註冊錯誤定義在 `auth/error.rs`，由 `auth/http.rs` 透過 `From` 或明確的映射轉成 HttpError。只有單一實作使用的輔助型別可留在原檔，例如交易重試狀態、Handler 狀態、ConfigError 與 DatabaseError。
 
 **介面取捨**　核心只依賴自己需要的操作。資料庫以用例為單位定義窄 port，例如建立帳號並附加預設角色的單一原子操作。使用 Rust trait 或可注入函式，禁止在核心簽名中暴露 PgPool、SQLx Transaction、Axum、Session 或 HTTP status。雜湊器等 I/O 邊界傳入必要能力，純資料轉換直接使用型別建構或 From/TryFrom。沒有獨立規則的讀取可由 HTTP 呼叫查詢 port，省去空轉的 Service。禁止通用 CRUD 基底、每層對應一個 trait、獨立 Mapper 階層與 DI 容器。
 
@@ -296,6 +306,15 @@ rm -f "$jar"
 - [ ] **權限防護**　公開註冊夾帶 role_ids 被拒絕。一般使用者不能自行提升。Admin 不能將管理寫入權限交給自訂角色、修改內建角色或停用自己。兩位 Admin 同時嘗試停用對方，至少保留一位啟用的 Admin。
 - [ ] **一致性**　替換集合包含不存在的 UUID 時原集合不變。刪除仍在使用中的角色回 409。並行替換不可產生混合結果。
 - [ ] **HTTP 防護**　錯誤 Origin、缺少自訂標頭、表單提交均被拒絕。涵蓋登入及登出。驗證正式 Cookie 屬性、限流及敏感欄位不出現在回應或日誌。
+
+### 每次變更的架構審查
+
+從受影響的 HTTP 或 CLI 入口追到用例、規則與資料存取，再沿成功和失敗路徑核對回應。依變更範圍檢查下列項目，記錄實際查閱的型別、函式或測試作為結論依據。
+
+- [ ] **職責與依賴**　Model、DTO、業務錯誤、純規則和用例是否依第 2 節分檔？具體 adapter 是否在組裝時注入？檢查核心的匯入與簽名，確認沒有依賴 HTTP、Session 或 SQLx，也沒有為分檔新增多餘的抽象。
+- [ ] **資料與交易**　逐一核對寫入者和資料擁有者。跨模組寫入是否共用同一交易？鎖定、重新驗權、回滾與重試是否維持用例要求？純規則是否只有一份？
+- [ ] **公開契約與失敗路徑**　檢查模組可見性、Row 到 Model 再到 DTO 的欄位，以及底層錯誤到業務錯誤再到 HTTP 的轉換。確認私有資料、憑證與底層錯誤細節不會出現在回應或日誌。
+- [ ] **可驗證性**　純規則能否獨立測試？用例是否能注入失敗的 port？交易與 HTTP 契約是否有真實 PostgreSQL 測試？重構時核對變更前後的成功與失敗行為。
 
 ### 架構與維運驗收
 

@@ -6,6 +6,12 @@
 - 開發前必讀 [rust-async-patterns](.agents/skills/rust-async-patterns/SKILL.md)、[rust-best-practices](.agents/skills/rust-best-practices/SKILL.md) 及 [rust-skills](.agents/skills/rust-skills/SKILL.md)。依變更範圍讀取相關規則與參考資料。新工作目錄的安裝方式見開發交接。
 - 審查前必讀 [rust-review](.agents/skills/rust-review/SKILL.md) 及 [rust-skills](.agents/skills/rust-skills/SKILL.md)，按適用規則檢查變更。
 
+## 模組設計與架構審查
+
+- 依[規格第 2 節](docs/spec.md#2-程式邊界)按功能分檔。業務型別放在所屬模組的 `model.rs`，HTTP DTO 放在 `dto.rs`，業務錯誤放在模組的 `error.rs`。純規則、用例編排、HTTP 與資料庫操作分開維護。按實際需要建立檔案。
+- 每次 review 同時審查程式與架構。依[架構審查清單](docs/spec.md#每次變更的架構審查)追蹤受影響的用例，核對實際依賴、資料擁有權、交易及錯誤邊界。
+- 審查結果單列「架構審查」，說明檢查範圍、依據及結論。發現問題時列出檔案與行號、影響和修正建議。即使沒有問題，也要記錄核對過的邊界。里程碑交接記錄結論、修正及未解風險。
+
 ## 分工與驗收
 
 - 由 `gpt-6.3-astra`（`medium`）負責設計、審查與驗收，並將實作委派給 `gpt-6.2-sol`。委派時交代範圍、依賴邊界、測試與驗收條件。

@@ -4,15 +4,15 @@ use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, Version, password_h
 use rand_core::{OsRng, RngCore};
 use tokio::{sync::Semaphore, task::spawn_blocking};
 
-use super::service::RegistrationError;
+use super::error::RegistrationError;
 
 #[derive(Clone)]
-pub(super) struct PasswordHasher {
+pub(crate) struct PasswordHasher {
     slots: Arc<Semaphore>,
 }
 
 impl PasswordHasher {
-    pub(super) fn new(concurrency: usize) -> Self {
+    pub(crate) fn new(concurrency: usize) -> Self {
         Self {
             slots: Arc::new(Semaphore::new(concurrency)),
         }

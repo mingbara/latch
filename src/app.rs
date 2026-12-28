@@ -177,7 +177,11 @@ fn router_with_hash_concurrency(pool: PgPool, origin: &str, hash_concurrency: us
     Router::new()
         .route("/ready", get(ready))
         .with_state(pool.clone())
-        .merge(auth::router(pool, origin, hash_concurrency))
+        .merge(auth::router(
+            auth::PgRegistration(pool),
+            auth::PasswordHasher::new(hash_concurrency),
+            origin,
+        ))
         .method_not_allowed_fallback(|| async { HttpError::MethodNotAllowed })
         .fallback(|| async { HttpError::NotFound })
         .layer(middleware::from_fn(trace_request))
