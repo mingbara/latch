@@ -1,6 +1,6 @@
 # Latch
 
-目前提供[實作規格](docs/spec.md)第 3 階段的註冊、登入、登出、個人資料、改密碼與請求防護，以及 `GET /ready` 和需要 `users.read` 的 `GET /users`。管理員初始化及其他管理功能仍在開發中。
+目前提供[實作規格](docs/spec.md)第 1 至 4 階段的帳號與 Session 功能、`GET /ready`、[第一位管理員初始化](#第一位管理員)及使用者、角色與權限查詢。管理寫入 API 留待第 5 階段。
 
 開發流程與接續工作記錄在專案指引與交接文件。[開發指引](AGENTS.md)、[開發交接](docs/development.md)
 
@@ -133,4 +133,23 @@ cargo sqlx migrate run
 
 ## 第一位管理員
 
-第 4 階段將開放 `cargo run --bin bootstrap-admin -- <user-uuid>`。目前命令會以失敗狀態退出，不會建立或提升任何帳號。
+先註冊普通帳號，核對本人註冊回應的 `id`。系統尚未驗證信箱所有權，請勿只憑信箱決定提升對象。確認本機 `DATABASE_URL` 指向已初始化的目標資料庫，且連線帳號可以鎖定角色與使用者並寫入 `user_roles`，再執行下列指令。
+
+```bash
+read -r -p '已核對的使用者 UUID：' user_id
+cargo run --locked --bin bootstrap-admin -- "$user_id"
+```
+
+命令只接受已存在且啟用的帳號。重複指定同一位啟用中的 Admin 會成功。已有其他啟用中的 Admin 時，命令會拒絕再提升一般帳號。若無法確認提交結果，先查詢目前的角色，再決定是否重送。
+
+### 驗證讀取權限
+
+用上方登入範例取得 Cookie，在登出前執行下列指令。可以沿用提升前的有效 Session。一般 User 預設收到 403，提升後下次請求就會收到 200。未登入時收到 401。
+
+```bash
+curl -i -b "$jar" "$base/users/$user_id"       # users.read，含 role_ids
+curl -i -b "$jar" "$base/roles?page=1&per_page=20"  # roles.read
+curl -i -b "$jar" "$base/permissions"         # permissions.read
+```
+
+將角色列表中的 UUID 代入 `GET /roles/{id}` 可取得 `permission_ids`。`GET /users` 與 `GET /roles` 依建立時間、UUID 升序分頁，每頁預設 20 筆，最多 100 筆。

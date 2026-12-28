@@ -1,7 +1,7 @@
 //! Authenticate once, then check the route's required permission.
 
 use super::CurrentUser;
-use crate::{error::HttpError, permissions::PgPermissions};
+use crate::{error::HttpError, permissions::EffectivePermissions};
 use axum::{Extension, extract::Request, middleware::Next, response::Response};
 
 /// A permission requirement attached to a route by the application.
@@ -9,17 +9,14 @@ use axum::{Extension, extract::Request, middleware::Next, response::Response};
 pub(crate) struct RequirePermission(pub(crate) &'static str);
 
 /// Reject missing grants or an unavailable permission store before handling the request.
-pub(crate) async fn authorize(
+pub(crate) async fn authorize<S: EffectivePermissions>(
     actor: CurrentUser,
-    Extension(store): Extension<PgPermissions>,
+    Extension(store): Extension<S>,
     axum::extract::State(required): axum::extract::State<RequirePermission>,
     request: Request,
     next: Next,
 ) -> Result<Response, HttpError> {
-    let allowed = store
-        .allows(actor.id(), required.0)
-        .await
-        .map_err(|_| HttpError::DatabaseUnavailable)?;
+    let allowed = store.allows(actor.id(), required.0).await?;
     tracing::info!(
         operation = "authorize",
         permission = required.0,

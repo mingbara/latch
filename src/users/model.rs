@@ -26,3 +26,11 @@ pub(crate) struct Credentials {
     /// The stored PHC string.
     pub(crate) password_hash: String,
 }
+
+/// A public account and its assigned roles from one database snapshot.
+pub(crate) struct UserDetail {
+    /// The account's public fields.
+    pub(super) user: User,
+    /// The assigned role UUIDs in ascending order.
+    pub(super) role_ids: Vec<Uuid>,
+}

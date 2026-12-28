@@ -4,6 +4,8 @@
 
 ## 已完成
 
+- 階段 4 已提供本機 `bootstrap-admin`、使用者詳情、角色列表與詳情及權限目錄。五個受保護讀取端點沿用同一份有效 Session 即時判斷授權。操作步驟見 [README](../README.md#第一位管理員)。
+
 - 階段 3 已整合登入、登出、Me、改密碼、Session 續期與清理、Origin 與 CSRF 防護、限流及 no-store。GET /users 已按 users.read 即時檢查權限，並回傳分頁的公開欄位。
 
 - 已補齊公開與私有項目的英文 rustdoc。[README 閱讀指南](../README.md#閱讀英文-rustdoc)從註冊範例說明如何追蹤 Model、trait、實作和錯誤轉換。
@@ -12,15 +14,17 @@
 
 - 建立分階段開發、審查、測試、提交與交接規則。
 - 追蹤技能來源及版本鎖定檔 `skills-lock.json`，提供新工作目錄的安裝方式。
-- 建立單一 `latch` package、`server`、設定驗證、PgPool、HTTP 錯誤、請求追蹤與限時關閉。完成五張業務表、固定種子、Session schema 初始化與唯讀檢查。`bootstrap-admin` 暫時拒絕執行。
+- 建立單一 `latch` package、`server`、設定驗證、PgPool、HTTP 錯誤、請求追蹤與限時關閉。完成五張業務表、固定種子、Session schema 初始化與唯讀檢查。
 - 完成 `POST /auth/register`。只接受 email、password，檢查 Origin、CSRF 與 JSON，正規化 ASCII Email，保留密碼空白，使用 Argon2id。帳號及預設 User 角色原子寫入。成功回 201，重複信箱回 409，不建立 Session。
 
 ## 待辦
 
-- [ ] 階段 4：實作管理員初始化、即時權限判定與讀取 API。
 - [ ] 階段 5：實作管理 API、角色及權限替換、帳號啟停與最後一位管理員保護。
 
 ## 決策
+
+- 管理員初始化明確使用 READ COMMITTED。先鎖固定 Admin 角色列，再用下一條 SQL 取得鎖後的最新資料。角色指派不遞增 auth_version。階段 5 的指派及啟停必須沿用相同鎖序。
+- 由 database::write 共用註冊、改密碼與初始化的提交分類及有限重試。政策拒絕和已是 Admin 均回滾，只有新指派提交後才寫入提升紀錄。CLI 以 local_operator 表示本機維運者，實際執行人需由主機稽核紀錄識別。
 
 - 使用 tower-sessions-core 0.15 的 Record、Id、SessionStore 及既有 PostgreSQL store。登入建立全新記錄，續期只 UPDATE 仍有效的列，避免 save 的 upsert 在登出後重建 Session。以 expiry_date 欄位判定閒置期限，每次另檢查 issued_at。每分鐘最多清除 500 筆，驗證不依賴排程。
 - 註冊與登入共用程序內的直接連線 IP 額度，不信任轉送標頭。每種限流鍵最多保留 4096 個。正式服務遵守 COOKIE_SECURE，直接使用 app::router 的測試預設 Secure。
@@ -37,6 +41,12 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+
+- 2026-12-28　**架構審查**。依規格第 2、4、5、6、7 節追蹤 bootstrap-admin → app::bootstrap_admin → BootstrapStore → PgBootstrap::promote_once。roles 持有 user_roles 寫入，鎖後由 policy::bootstrap 判斷，確認提交不明不重播。初審修正分頁 port 依賴 HTTP、交易重試抽取時誤改 Me 欄位、政策拒絕被記為成功及測試連線隔離問題。由 build_router 注入查詢實作，CurrentUser → authorize → EffectivePermissions 先授權再查目標。核對 DTO 公開欄位、404、503 映射與 no-store，users、roles、permissions 無 Session 套件依賴。
+
+- 2026-12-28　以 `nix develop --offline` 取得工具，`cargo test --offline --locked --no-run` 通過原有程式編譯。啟動獨立 PostgreSQL 17.12，控制庫 latch_test 和冒煙庫 latch_smoke_test 分開。
+
+- 2026-12-28　階段 4 開工。沿用現有 auth_version 和兩份 migration，由 roles 負責初始化與角色讀取，users 提供詳情，permissions 提供目錄及即時授權。保留已暫存的 Nix 檔案。
 
 - 2026-12-28　**架構審查**。依規格第 2、5、7 節追蹤 auth::http → service → PgRegistration，確認雜湊與驗證在交易外共用許可，users::replace_password 以版本條件更新並遞增版本。修正改密碼未共用已回滾交易重試的問題，現在由 finish_write 和 retry_write 共用截止時間及提交分類。提交後以 75 ms 限時清除當前 Session，失敗仍由版本撤銷。共用 UserResponse 移至 users::dto，避免 users 依賴 auth 的 HTTP 型別。確認 CurrentUser 只公開 ID，authorize 即時查權限，業務模組不讀 Cookie。未驗證五倍負載或多程序限流。
 - 2026-12-28　指定的 Sol 實作代理因用量上限中止，主代理接手完成 HTTP、查詢與測試整合。測試庫和冒煙庫分離，未調整既有 migration。已暫存的 flake.nix 和 flake.lock 保持原狀。
@@ -65,11 +75,15 @@
 
 ## 下一步
 
-1. 階段 4 先完成 bootstrap-admin。以固定 Admin 角色列鎖序列化提升，測試重複執行、停用帳號及並行初始化。
-2. 沿用 CurrentUser、RequirePermission、PgPermissions 與 users 的分頁契約，補齊使用者詳情、角色及權限讀取 API。直接測試 permission 查詢與管理員讀取流程。
-3. 階段 5 實作管理寫入及最後一位管理員保護。上線前依規格 5.4 驗證負載，並依代理部署方式檢查 IP 限流設定。
+1. 階段 5 先實作角色 CRUD、角色權限和使用者角色完整替換。管理寫入在交易內重查 Admin 身分及對應權限，驗證 ID 集合，測試並行替換與失敗回滾。
+2. 補齊帳號啟停、自我操作限制及最後一位管理員保護。以真實 HTTP 實測同一 Session 的授權及撤權，涵蓋兩位管理員同時停用對方。
+3. 上線前依規格 5.4 驗證負載、故障隔離與代理限流設定。
 
 ## 驗證結果
+
+- 2026-12-28　階段 4 驗收通過。`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items` 通過。`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58594/latch_test cargo test --all-targets --locked` 通過 54 項，含並行提升、觸發器略過寫入時回滾及 SQLSTATE 40001 後重試。`cargo test --doc` 通過 1 項，`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items` 通過。額外 `cargo clippy --all-targets --all-features -- -W clippy::pedantic` 仍有傳值、測試長度等提示。臨時 PostgreSQL 已停止。未執行五倍負載驗證。
+
+- 2026-12-28　`cargo test --test rbac --locked` 3 項通過，涵蓋無 Session 表的權限查詢、公開欄位、分頁、授權先於 404、多角色聯集與即時撤權。以 `target/debug/server` 和 `target/debug/bootstrap-admin <uuid>` 在 latch_smoke_test 實測，五個 GET 依序回 401、403、200。重複提升成功，同一 Cookie 取得兩個角色及八個權限，登出 204 後舊 Cookie 讀取角色回 401。抽查日誌未含測試信箱、密碼及連線字串。
 
 - 2026-12-28　階段 3 通過。使用 Nix 工具鏈執行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo test --doc`（1 個範例）、`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items` 全過。初次 Clippy 提示測試模組位置和 ok().expect()，已修正。
 - `TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58583/latch_test cargo test --all-targets --locked` 通過 19 個單元及 23 個整合測試。涵蓋 Session 輪換、到期、並行續期與登出、故障恢復、改密碼後跨裝置撤銷、並行更新只成功一次、40001 回滾重試、撤權、分頁及限流。

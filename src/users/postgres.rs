@@ -3,7 +3,8 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::User;
+use super::{User, model::UserDetail, query::UserQueries};
+use crate::query::{PageWindow, QueryUnavailable};
 
 /// Inserts an account through the caller’s connection and returns its public fields.
 ///
@@ -128,39 +129,71 @@ pub(crate) async fn replace_password(
     Ok(result.rows_affected() == 1)
 }
 
-/// Read-only account list adapter.
+/// Read-only account directory adapter.
 #[derive(Clone)]
-pub(crate) struct PgUsers(pub(crate) sqlx::PgPool);
+pub(crate) struct PgUsers(
+    /// The primary database pool used for directory reads.
+    pub(crate) sqlx::PgPool,
+);
 
-/// Read account pages in a consistent snapshot.
-impl PgUsers {
-    /// Count all users and read only the requested public fields, even for an empty page.
-    pub(super) async fn page(
-        &self,
-        limit: i64,
-        offset: i64,
-    ) -> Result<(Vec<User>, i64), sqlx::Error> {
-        let mut tx = self.0.begin().await?;
+/// Read public account fields and assignments without loading credentials.
+impl UserQueries for PgUsers {
+    /// Read the page and its count in a read-only snapshot.
+    async fn page(&self, window: &PageWindow) -> Result<(Vec<User>, i64), QueryUnavailable> {
+        let mut tx = self.0.begin().await.map_err(|_| QueryUnavailable)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|_| QueryUnavailable)?;
         let total = sqlx::query_scalar("SELECT count(*) FROM users")
             .fetch_one(&mut *tx)
-            .await?;
-        let rows=sqlx::query_as("SELECT id,email,is_active,created_at,updated_at FROM users ORDER BY created_at,id LIMIT $1 OFFSET $2")
-        .bind(limit).bind(offset).fetch_all(&mut *tx).await?;
-        tx.commit().await?;
-        Ok((
-            rows.into_iter()
-                .map(|(id, email, is_active, created_at, updated_at)| User {
+            .await
+            .map_err(|_| QueryUnavailable)?;
+        let rows = sqlx::query_as(
+            "SELECT id, email, is_active, created_at, updated_at
+             FROM users ORDER BY created_at, id LIMIT $1 OFFSET $2",
+        )
+        .bind(window.limit())
+        .bind(window.offset())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|_| QueryUnavailable)?;
+        tx.commit().await.map_err(|_| QueryUnavailable)?;
+        let users = rows
+            .into_iter()
+            .map(|(id, email, is_active, created_at, updated_at)| User {
+                id,
+                email,
+                is_active,
+                created_at,
+                updated_at,
+            })
+            .collect();
+        Ok((users, total))
+    }
+
+    /// Read the account and its role IDs in one statement snapshot.
+    async fn detail(&self, id: Uuid) -> Result<Option<UserDetail>, QueryUnavailable> {
+        let row = sqlx::query_as(
+            "SELECT id, email, is_active, created_at, updated_at,
+                    ARRAY(SELECT role_id FROM user_roles WHERE user_id = users.id ORDER BY role_id)
+             FROM users WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.0)
+        .await
+        .map_err(|_| QueryUnavailable)?;
+        Ok(row.map(
+            |(id, email, is_active, created_at, updated_at, role_ids)| UserDetail {
+                user: User {
                     id,
                     email,
                     is_active,
                     created_at,
                     updated_at,
-                })
-                .collect(),
-            total,
+                },
+                role_ids,
+            },
         ))
     }
 }

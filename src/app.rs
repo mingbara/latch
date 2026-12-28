@@ -39,6 +39,9 @@ use crate::{
     error::HttpError,
 };
 
+mod bootstrap;
+pub use bootstrap::{BootstrapCommandError, bootstrap_admin};
+
 /// Maximum time to acquire a PostgreSQL connection.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Maximum time to wait for the readiness probe query.
@@ -289,20 +292,42 @@ fn build_router(
     sessions: auth::Sessions,
     limits: auth::AuthLimits,
 ) -> Router {
-    use crate::{extractors, permissions, users};
+    use crate::{extractors, permissions, roles, users};
     let accounts = auth::PgRegistration(pool.clone());
-    let directory = Router::new()
-        .route("/users", get(users::list))
+    let grants = permissions::PgPermissions::new(pool.clone());
+    let user_directory = Router::new()
+        .route("/users", get(users::list::<users::PgUsers>))
+        .route("/users/{id}", get(users::detail::<users::PgUsers>))
+        .with_state(users::PgUsers(pool.clone()))
         .route_layer(middleware::from_fn_with_state(
             extractors::RequirePermission(permissions::USERS_READ),
-            extractors::authorize,
-        ))
-        .layer(axum::Extension(permissions::PgPermissions(pool.clone())))
-        .with_state(users::PgUsers(pool.clone()));
+            extractors::authorize::<permissions::PgPermissions>,
+        ));
+    let role_directory = Router::new()
+        .route("/roles", get(roles::list::<roles::PgRoles>))
+        .route("/roles/{id}", get(roles::detail::<roles::PgRoles>))
+        .with_state(roles::PgRoles(pool.clone()))
+        .route_layer(middleware::from_fn_with_state(
+            extractors::RequirePermission(permissions::ROLES_READ),
+            extractors::authorize::<permissions::PgPermissions>,
+        ));
+    let permission_catalog = Router::new()
+        .route(
+            "/permissions",
+            get(permissions::list::<permissions::PgPermissions>),
+        )
+        .with_state(grants.clone())
+        .route_layer(middleware::from_fn_with_state(
+            extractors::RequirePermission(permissions::PERMISSIONS_READ),
+            extractors::authorize::<permissions::PgPermissions>,
+        ));
     Router::new()
         .route("/ready", get(ready))
         .with_state(pool)
-        .merge(directory)
+        .merge(user_directory)
+        .merge(role_directory)
+        .merge(permission_catalog)
+        .layer(axum::Extension(grants))
         .merge(auth::router(
             accounts.clone(),
             auth::PasswordHasher::new(hash_concurrency),
@@ -370,7 +395,11 @@ async fn trace_request(mut request: Request, next: Next) -> Response {
         .extensions()
         .get::<MatchedPath>()
         .map_or("<unmatched>", MatchedPath::as_str);
-    let no_store = route.starts_with("/auth/") || route == "/users";
+    let no_store = route.starts_with("/auth/")
+        || matches!(
+            route,
+            "/users" | "/users/{id}" | "/roles" | "/roles/{id}" | "/permissions"
+        );
     let span = tracing::info_span!(
         "http_request",
         %request_id,

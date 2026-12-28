@@ -32,5 +32,14 @@ pub const CATALOG: [&str; 8] = [
     PERMISSIONS_READ,
 ];
 
+mod dto;
+mod error;
+mod http;
+mod model;
 mod postgres;
-pub(crate) use postgres::PgPermissions;
+mod query;
+
+pub use error::PermissionQueryError;
+pub(crate) use http::list;
+pub use postgres::PgPermissions;
+pub(crate) use query::EffectivePermissions;

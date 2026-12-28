@@ -1,35 +1,44 @@
-//! Authorized user directory queries.
+//! Authorized user directory queries and response mapping.
 
-use super::{
-    PgUsers,
-    dto::{Page, Pagination},
-};
-use crate::{error::HttpError, extractors::CurrentUser};
 use axum::{
     Json,
-    extract::{Query, State, rejection::QueryRejection},
+    extract::{
+        Path, Query, State,
+        rejection::{PathRejection, QueryRejection},
+    },
+};
+use uuid::Uuid;
+
+use super::{UserResponse, dto::UserDetailResponse, query::UserQueries};
+use crate::{
+    error::HttpError,
+    extractors::CurrentUser,
+    pagination::{PageResponse, PaginationQuery},
+    query::PageWindow,
 };
 
 /// Return one validated page after the route has checked users.read.
-pub(crate) async fn list(
+pub(crate) async fn list<S: UserQueries>(
     _: CurrentUser,
-    State(store): State<PgUsers>,
-    query: Result<Query<Pagination>, QueryRejection>,
-) -> Result<Json<Page>, HttpError> {
-    let Query(params) = query.map_err(|_| HttpError::InvalidFields)?;
-    let page = params.page.unwrap_or(1);
-    let per_page = params.per_page.unwrap_or(20);
-    if page == 0 || !(1..=100).contains(&per_page) {
-        return Err(HttpError::InvalidFields);
-    }
-    let (users, total) = store
-        .page(per_page.into(), i64::from(page - 1) * i64::from(per_page))
-        .await
-        .map_err(|_| HttpError::DatabaseUnavailable)?;
-    Ok(Json(Page {
-        page,
-        per_page,
+    State(store): State<S>,
+    query: Result<Query<PaginationQuery>, QueryRejection>,
+) -> Result<Json<PageResponse<UserResponse>>, HttpError> {
+    let window = PageWindow::try_from(query)?;
+    let (users, total) = store.page(&window).await?;
+    Ok(Json(PageResponse::new(
+        window,
+        users.into_iter().map(Into::into).collect(),
         total,
-        items: users.into_iter().map(Into::into).collect(),
-    }))
+    )))
+}
+
+/// Return the specified user and role IDs after the route has checked users.read.
+pub(crate) async fn detail<S: UserQueries>(
+    _: CurrentUser,
+    State(store): State<S>,
+    path: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<UserDetailResponse>, HttpError> {
+    let Path(id) = path.map_err(|_| HttpError::InvalidFields)?;
+    let user = store.detail(id).await?.ok_or(HttpError::NotFound)?;
+    Ok(Json(user.into()))
 }

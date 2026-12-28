@@ -130,3 +130,19 @@ impl IntoResponse for HttpError {
         response
     }
 }
+
+/// Turns a read failure into a sanitized service-unavailable response.
+impl From<crate::query::QueryUnavailable> for HttpError {
+    /// Report dependency unavailability without exposing the query.
+    fn from(_: crate::query::QueryUnavailable) -> Self {
+        Self::DatabaseUnavailable
+    }
+}
+
+/// Turns a permission lookup failure into a sanitized service-unavailable response.
+impl From<crate::permissions::PermissionQueryError> for HttpError {
+    /// Fail closed when the permission store is unavailable.
+    fn from(_: crate::permissions::PermissionQueryError) -> Self {
+        Self::DatabaseUnavailable
+    }
+}

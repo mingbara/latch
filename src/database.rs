@@ -10,6 +10,8 @@ use sqlx::{
 use thiserror::Error;
 use tower_sessions_sqlx_store::PostgresStore;
 
+pub(crate) mod write;
+
 /// Embedded business migrations shared by initialization and verification.
 static MIGRATOR: Migrator = sqlx::migrate!();
 

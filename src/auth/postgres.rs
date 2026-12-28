@@ -1,12 +1,11 @@
 //! PostgreSQL persistence for account authentication use cases.
 
-use std::{future::Future, time::Duration};
-
 use sqlx::PgPool;
-use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use crate::{
+    database::write::{AttemptError, WriteError, finish_write, retry_write},
     roles,
     users::{self, Credentials, User},
 };
@@ -16,9 +15,6 @@ use super::{
     model::Me,
     service::{IdentityStore, LoginStore, MeStore, PasswordStore, RegistrationStore},
 };
-
-/// The number of additional attempts allowed after a confirmed abort.
-const MAX_RETRIES: u32 = 2;
 
 /// Implements account authentication contracts using a shared PostgreSQL pool.
 #[derive(Clone)]
@@ -54,25 +50,6 @@ impl RegistrationStore for PgRegistration {
     }
 }
 
-/// Terminal persistence failures shared by account writes.
-enum WriteError {
-    /// The write failed before commit or was aborted.
-    Unavailable,
-    /// The database did not confirm whether the commit succeeded.
-    OutcomeUnknown,
-}
-
-/// The outcome of a failed transaction attempt and whether it permits a retry.
-enum AttemptError {
-    /// PostgreSQL aborted the transaction with a retryable error.
-    RolledBack,
-    /// A terminal error for this account write.
-    Rejected(
-        /// The error returned without replaying the operation.
-        WriteError,
-    ),
-}
-
 /// Executes an individual registration transaction.
 impl PgRegistration {
     /// Insert and assign the default role before commit. A conflict returns no user.
@@ -106,121 +83,6 @@ impl PgRegistration {
 
         finish_write(tx, write, deadline).await
     }
-}
-
-/// Commit only successful changes and confirm rollback before allowing a retry.
-async fn finish_write<T>(
-    tx: sqlx::Transaction<'_, sqlx::Postgres>,
-    write: Result<Option<T>, sqlx::Error>,
-    deadline: Instant,
-) -> Result<Option<T>, AttemptError> {
-    let unavailable = || AttemptError::Rejected(WriteError::Unavailable);
-    match write {
-        Ok(Some(user)) => {
-            if Instant::now() >= deadline {
-                return Err(unavailable());
-            }
-            match timeout_at(deadline, tx.commit()).await {
-                Ok(Ok(())) => Ok(Some(user)),
-                Ok(Err(error)) => Err(commit_failure(&error)),
-                Err(_) => Err(AttemptError::Rejected(WriteError::OutcomeUnknown)),
-            }
-        }
-        Ok(None) => Ok(None),
-        Err(error) => {
-            let code = error.as_database_error().and_then(|error| error.code());
-            if retryable(code.as_deref())
-                && matches!(timeout_at(deadline, tx.rollback()).await, Ok(Ok(())))
-            {
-                return Err(AttemptError::RolledBack);
-            }
-            Err(unavailable())
-        }
-    }
-}
-
-/// Classifies commit errors according to whether PostgreSQL confirmed the outcome.
-///
-/// A connection failure can occur after the server commits. Treat that outcome
-/// as [`WriteError::OutcomeUnknown`] so the retry loop does not replay the write.
-fn commit_failure(error: &sqlx::Error) -> AttemptError {
-    let code = error.as_database_error().and_then(|error| error.code());
-    match code.as_deref() {
-        code if retryable(code) => AttemptError::RolledBack,
-        // Constraint failures and known invalid transaction states reject COMMIT.
-        Some(code) if code.starts_with("23") || code.starts_with("25") => {
-            AttemptError::Rejected(WriteError::Unavailable)
-        }
-        _ => AttemptError::Rejected(WriteError::OutcomeUnknown),
-    }
-}
-
-/// Recognizes PostgreSQL serialization failure and deadlock SQLSTATEs.
-fn retryable(code: Option<&str>) -> bool {
-    matches!(code, Some("40001" | "40P01"))
-}
-
-/// Applies bounded backoff with jitter to confirmed retryable transaction aborts.
-///
-/// The first attempt and every retry share the same deadline. The final
-/// trace records the total duration and retry count without credential data.
-///
-/// # Errors
-///
-/// Returns the terminal write error or an unavailable error when the
-/// retry limit or deadline is reached.
-async fn retry_write<T, Fut>(
-    operation: &'static str,
-    deadline: Instant,
-    mut attempt: impl FnMut() -> Fut,
-) -> Result<T, WriteError>
-where
-    Fut: Future<Output = Result<T, AttemptError>>,
-{
-    let started = Instant::now();
-    let mut retry_count = 0;
-    let result = loop {
-        if Instant::now() >= deadline {
-            break Err(WriteError::Unavailable);
-        }
-
-        match attempt().await {
-            Ok(user) => break Ok(user),
-            Err(AttemptError::Rejected(error)) => break Err(error),
-            Err(AttemptError::RolledBack) if retry_count < MAX_RETRIES => {
-                let base_ms = 10u64 << retry_count;
-                let jitter_ms = u64::from(Uuid::new_v4().as_bytes()[0]) % base_ms;
-                let wake_at = Instant::now() + Duration::from_millis(base_ms + jitter_ms);
-                if wake_at >= deadline {
-                    break Err(WriteError::Unavailable);
-                }
-                sleep_until(wake_at).await;
-                retry_count += 1;
-            }
-            Err(AttemptError::RolledBack) => break Err(WriteError::Unavailable),
-        }
-    };
-
-    let duration_ms = started.elapsed().as_millis() as u64;
-    if matches!(result, Err(WriteError::OutcomeUnknown)) {
-        tracing::warn!(
-            operation,
-            outcome = "outcome_unknown",
-            error_code = "outcome_unknown",
-            duration_ms,
-            retry_count,
-            "could not confirm account commit"
-        );
-    } else {
-        tracing::info!(
-            operation,
-            outcome = if result.is_ok() { "success" } else { "failure" },
-            duration_ms,
-            retry_count,
-            "account transaction completed"
-        );
-    }
-    result
 }
 
 /// Reads the login credential snapshot from the users module.
@@ -320,28 +182,5 @@ impl PasswordStore for PgRegistration {
             WriteError::Unavailable => AuthError::Unavailable,
             WriteError::OutcomeUnknown => AuthError::OutcomeUnknown,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    //! Simulate a lost commit response to check retry safety.
-
-    use std::future::ready;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn an_unconfirmed_commit_is_never_replayed() {
-        let mut attempts = 0;
-        let result: Result<(), WriteError> =
-            retry_write("register", Instant::now() + Duration::from_secs(1), || {
-                attempts += 1;
-                let disconnect = sqlx::Error::Io(std::io::ErrorKind::ConnectionReset.into());
-                ready(Err(commit_failure(&disconnect)))
-            })
-            .await;
-        assert!(matches!(result, Err(WriteError::OutcomeUnknown)));
-        assert_eq!(attempts, 1);
     }
 }

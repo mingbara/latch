@@ -1,32 +1,9 @@
-//! User list parameters and public response fields.
+//! Public account response fields.
 
-use super::User;
-use serde::{Deserialize, Serialize};
+use super::{User, model::UserDetail};
+use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
-
-/// Requested one-based page and size.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Pagination {
-    /// Page number, defaulting to one.
-    pub(crate) page: Option<u32>,
-    /// Number of items, defaulting to twenty.
-    pub(crate) per_page: Option<u32>,
-}
-
-/// One page of public account data.
-#[derive(Serialize)]
-pub(crate) struct Page {
-    /// Accounts in ascending creation order.
-    pub(crate) items: Vec<UserResponse>,
-    /// Current one-based page.
-    pub(crate) page: u32,
-    /// Requested page size.
-    pub(crate) per_page: u32,
-    /// Total accounts in the same snapshot.
-    pub(crate) total: i64,
-}
 
 /// The account fields returned in account, profile and directory responses.
 #[derive(Serialize)]
@@ -55,6 +32,27 @@ impl From<User> for UserResponse {
             is_active: user.is_active,
             created_at: user.created_at.to_offset(time::UtcOffset::UTC),
             updated_at: user.updated_at.to_offset(time::UtcOffset::UTC),
+        }
+    }
+}
+
+/// The public account fields and assigned role identifiers.
+#[derive(Serialize)]
+pub(crate) struct UserDetailResponse {
+    /// The same fields returned by the directory.
+    #[serde(flatten)]
+    user: UserResponse,
+    /// The assigned role UUIDs in ascending order.
+    role_ids: Vec<Uuid>,
+}
+
+/// Converts the account projection and retains its role assignments.
+impl From<UserDetail> for UserDetailResponse {
+    /// Move the public user fields and assignments into the response.
+    fn from(detail: UserDetail) -> Self {
+        Self {
+            user: detail.user.into(),
+            role_ids: detail.role_ids,
         }
     }
 }

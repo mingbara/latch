@@ -1,7 +1,4 @@
-//! Built-in role identifiers and role assignment writes.
-//!
-//! Migrations seed the built-in roles. Registration uses the fixed User role
-//! identifier when it attaches the default assignment within its transaction.
+//! Built-in roles, role queries, and assignment writes.
 
 use uuid::{Uuid, uuid};
 
@@ -11,6 +8,19 @@ pub const USER_ROLE_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000001");
 /// The administrator role.
 pub const ADMIN_ROLE_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000002");
 
+mod dto;
+mod error;
+mod http;
+mod model;
+mod policy;
 mod postgres;
+mod query;
+mod read_postgres;
+mod service;
 
-pub(crate) use postgres::assign_default_role;
+pub use error::BootstrapError;
+pub(crate) use http::{detail, list};
+pub use model::BootstrapOutcome;
+pub(crate) use postgres::{PgBootstrap, assign_default_role};
+pub(crate) use read_postgres::PgRoles;
+pub(crate) use service::bootstrap_admin;
