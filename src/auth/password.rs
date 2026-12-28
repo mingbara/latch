@@ -1,14 +1,27 @@
-//! Bounded Argon2id password hashing on Tokio blocking workers.
+//! Bounded Argon2id password hashing and verification on Tokio blocking workers.
 
 use std::{sync::Arc, time::Instant};
 
-use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, Version, password_hash::SaltString};
+use argon2::{
+    Algorithm, Argon2, Params, PasswordHash, PasswordHasher as _, PasswordVerifier as _, Version,
+    password_hash::{Error as PhcError, SaltString},
+};
 use rand_core::{OsRng, RngCore};
 use tokio::{sync::Semaphore, task::spawn_blocking};
 
-use super::error::RegistrationError;
+use super::error::{PasswordError, RegistrationError};
 
-/// Limits the number of queued and running password hashes across requests.
+/// The cost settings used for new hashes and the precomputed dummy hash.
+const MEMORY_KIB: u32 = 19_456;
+/// The number of passes used for new password hashes.
+const PASSES: u32 = 2;
+/// The number of Argon2 lanes used for new password hashes.
+const LANES: u32 = 1;
+
+/// A precomputed PHC string used to verify unknown accounts at the normal cost.
+const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$9wpmmgSZNTWB68OY4z90ig$NYA5kpLnWyc2ExYNrBNARRwLwycnGGdkC5f7lYM80eU";
+
+/// Limits queued and running password operations across all authentication requests.
 #[derive(Clone)]
 pub(crate) struct PasswordHasher {
     /// The shared permits held until the blocking tasks finish.
@@ -38,35 +51,62 @@ impl PasswordHasher {
     /// Returns a capacity error when no slot is available, or a hashing error if
     /// salt generation, Argon2id, or the blocking task fails.
     pub(super) async fn hash(&self, password: String) -> Result<String, RegistrationError> {
+        self.hash_new(password).await.map_err(Into::into)
+    }
+
+    /// Hashes a new password using the common bounded worker pool.
+    pub(super) async fn hash_new(&self, password: String) -> Result<String, PasswordError> {
+        self.run("hash_password", move || hash_password(&password))
+            .await
+    }
+
+    /// Verifies the exact password against the stored PHC string, or the dummy hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns a worker capacity error or reports hashing and malformed PHC failures.
+    pub(super) async fn verify(
+        &self,
+        password: String,
+        password_hash: Option<String>,
+    ) -> Result<bool, PasswordError> {
+        self.run("verify_password", move || {
+            verify_password(&password, password_hash.as_deref().unwrap_or(DUMMY_HASH))
+        })
+        .await
+    }
+
+    /// Runs a password operation with a permit held for the life of the blocking task.
+    async fn run<T: Send + 'static>(
+        &self,
+        operation: &'static str,
+        work: impl FnOnce() -> Result<T, PasswordError> + Send + 'static,
+    ) -> Result<T, PasswordError> {
         let permit = self
             .slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| RegistrationError::HashCapacity)?;
+            .map_err(|_| PasswordError::Capacity)?;
         let span = tracing::Span::current();
         let queued_at = Instant::now();
-        let result = spawn_blocking(move || {
+        spawn_blocking(move || {
             // A canceled HTTP future cannot stop blocking work or release its slot.
             let _permit = permit;
             span.in_scope(|| {
                 let started = Instant::now();
-                let result = hash_password(&password);
+                let result = work();
                 tracing::info!(
-                    operation = "hash_password",
+                    operation,
                     queue_duration_ms = (started - queued_at).as_millis() as u64,
                     duration_ms = started.elapsed().as_millis() as u64,
                     outcome = if result.is_ok() { "success" } else { "failure" },
-                    "password hash completed"
+                    "password operation completed"
                 );
                 result
             })
         })
-        .await;
-
-        match result {
-            Ok(result) => result,
-            Err(_) => Err(RegistrationError::HashFailed),
-        }
+        .await
+        .map_err(|_| PasswordError::Failed)?
     }
 }
 
@@ -75,17 +115,40 @@ impl PasswordHasher {
 /// # Errors
 ///
 /// Returns a hashing error if salt generation, salt encoding, or Argon2id fails.
-fn hash_password(password: &str) -> Result<String, RegistrationError> {
+fn hash_password(password: &str) -> Result<String, PasswordError> {
     let mut salt = [0_u8; 16];
     OsRng
         .try_fill_bytes(&mut salt)
-        .map_err(|_| RegistrationError::HashFailed)?;
-    let salt = SaltString::encode_b64(&salt).map_err(|_| RegistrationError::HashFailed)?;
-    let params = Params::new(19_456, 2, 1, None).map_err(|_| RegistrationError::HashFailed)?;
+        .map_err(|_| PasswordError::Failed)?;
+    let salt = SaltString::encode_b64(&salt).map_err(|_| PasswordError::Failed)?;
+    let params = Params::new(MEMORY_KIB, PASSES, LANES, None).map_err(|_| PasswordError::Failed)?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
-        .map_err(|_| RegistrationError::HashFailed)
+        .map_err(|_| PasswordError::Failed)
+}
+
+/// Checks a PHC hash with the resource cost supported by this deployment.
+///
+/// A password mismatch is an ordinary negative result. Malformed hashes or
+/// parameter sets outside the supported cost are credential storage failures.
+fn verify_password(password: &str, phc: &str) -> Result<bool, PasswordError> {
+    let hash = PasswordHash::new(phc).map_err(|_| PasswordError::Failed)?;
+    if hash.algorithm.as_str() != "argon2id"
+        || hash.version != Some(19)
+        || hash.params.get_decimal("m") != Some(MEMORY_KIB)
+        || hash.params.get_decimal("t") != Some(PASSES)
+        || hash.params.get_decimal("p") != Some(LANES)
+        || hash.salt.is_none()
+        || hash.hash.is_none()
+    {
+        return Err(PasswordError::Failed);
+    }
+    match Argon2::default().verify_password(password.as_bytes(), &hash) {
+        Ok(()) => Ok(true),
+        Err(PhcError::Password) => Ok(false),
+        Err(_) => Err(PasswordError::Failed),
+    }
 }
 
 #[cfg(test)]
@@ -93,13 +156,12 @@ mod tests {
     //! Check encoded hash parameters, salt freshness, and capacity limits.
 
     use super::*;
-    use argon2::{PasswordHash, PasswordVerifier};
 
     #[test]
     fn hashes_use_argon2id_parameters_and_distinct_salts() {
         let password = " whitespace and 中文 kept ";
-        let first = hash_password(password).ok().expect("hash password");
-        let second = hash_password(password).ok().expect("hash password");
+        let first = hash_password(password).expect("hash password");
+        let second = hash_password(password).expect("hash password");
         let first = PasswordHash::new(&first).expect("valid PHC");
         let second = PasswordHash::new(&second).expect("valid PHC");
         assert_eq!(first.algorithm.as_str(), "argon2id");
@@ -119,10 +181,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verification_uses_exact_password_and_valid_dummy_parameters() {
+        let hasher = PasswordHasher::new(1);
+        let password = "  test 中文 password  ";
+        let hash = hasher.hash(password.into()).await.expect("valid hash");
+        assert!(
+            hasher
+                .verify(password.into(), Some(hash.clone()))
+                .await
+                .expect("verification")
+        );
+        assert!(
+            !hasher
+                .verify(password.trim().into(), Some(hash))
+                .await
+                .expect("verification")
+        );
+        assert!(
+            !hasher
+                .verify(password.into(), None)
+                .await
+                .expect("dummy verification")
+        );
+    }
+
+    #[tokio::test]
     async fn saturation_refuses_additional_hash_work() {
         let hasher = PasswordHasher::new(1);
         let _held = hasher.slots.acquire().await.expect("permit");
         let result = hasher.hash("test password characters".into()).await;
         assert!(matches!(result, Err(RegistrationError::HashCapacity)));
+        let result = hasher.verify("test password characters".into(), None).await;
+        assert!(matches!(result, Err(PasswordError::Capacity)));
     }
 }

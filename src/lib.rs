@@ -1,4 +1,4 @@
-//! Latch serves account registration and database readiness checks over HTTP.
+//! Latch serves account authentication and database readiness checks over HTTP.
 //!
 //! # Starting the server
 //!
@@ -25,6 +25,7 @@ mod auth;
 pub mod config;
 pub mod database;
 mod error;
+mod extractors;
 pub mod permissions;
 pub mod roles;
 mod users;

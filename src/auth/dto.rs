@@ -1,11 +1,9 @@
-//! JSON request and response types for account registration.
+//! JSON request and response types for authentication.
 
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
-use uuid::Uuid;
 
 use super::{error::InvalidRegistration, model::Registration};
-use crate::users::User;
+pub(super) use crate::users::UserResponse;
 
 /// Accepts only a JSON object with exactly one email and one password.
 ///
@@ -23,37 +21,6 @@ pub(super) enum RegistrationRequest {
     },
 }
 
-/// The account fields returned after successful registration.
-#[derive(Serialize)]
-pub(super) struct UserResponse {
-    /// The account identifier.
-    id: Uuid,
-    /// The normalized login email.
-    email: String,
-    /// Whether the account can authenticate.
-    is_active: bool,
-    /// When the account was created, serialized as UTC in RFC 3339 format.
-    #[serde(with = "time::serde::rfc3339")]
-    created_at: OffsetDateTime,
-    /// When the account was last updated, serialized as UTC in RFC 3339 format.
-    #[serde(with = "time::serde::rfc3339")]
-    updated_at: OffsetDateTime,
-}
-
-/// Converts the user projection to the HTTP response with UTC timestamps.
-impl From<User> for UserResponse {
-    /// Moves the email into the response and converts both timestamps to UTC.
-    fn from(user: User) -> Self {
-        Self {
-            id: user.id,
-            email: user.email,
-            is_active: user.is_active,
-            created_at: user.created_at.to_offset(time::UtcOffset::UTC),
-            updated_at: user.updated_at.to_offset(time::UtcOffset::UTC),
-        }
-    }
-}
-
 /// Validates the request before passing it to the registration service.
 impl TryFrom<RegistrationRequest> for Registration {
     /// The invalid registration field.
@@ -67,6 +34,43 @@ impl TryFrom<RegistrationRequest> for Registration {
     fn try_from(request: RegistrationRequest) -> Result<Self, Self::Error> {
         let RegistrationRequest::Object { email, password } = request;
         Self::new(&email, password)
+    }
+}
+
+/// The exact object required for a password change.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, untagged)]
+pub(super) enum PasswordRequest {
+    /// Both credentials retain their original whitespace.
+    Object {
+        /// Proof of the current credential.
+        current_password: String,
+        /// Proposed replacement.
+        new_password: String,
+    },
+}
+
+/// Public account data with the current authorization projection.
+#[derive(Serialize)]
+pub(super) struct MeResponse {
+    /// Public account fields at the top level.
+    #[serde(flatten)]
+    user: UserResponse,
+    /// Sorted role names.
+    roles: Vec<String>,
+    /// Sorted effective permissions.
+    permissions: Vec<String>,
+}
+
+/// Convert an authenticated profile into the public Me representation.
+impl From<super::model::Me> for MeResponse {
+    /// Move public fields into the response.
+    fn from(me: super::model::Me) -> Self {
+        Self {
+            user: me.user.into(),
+            roles: me.roles,
+            permissions: me.permissions,
+        }
     }
 }
 

@@ -16,3 +16,13 @@ pub(crate) struct User {
     /// When the account was last updated.
     pub(crate) updated_at: OffsetDateTime,
 }
+
+/// The account snapshot consumed by the login credential check.
+pub(crate) struct Credentials {
+    /// The account whose password was retrieved.
+    pub(crate) user_id: Uuid,
+    /// The login version paired with the password at lookup time.
+    pub(crate) auth_version: i64,
+    /// The stored PHC string.
+    pub(crate) password_hash: String,
+}

@@ -1,4 +1,9 @@
-//! Pure validation rules for registration credentials.
+//! Pure validation and normalization rules for account credentials.
+
+/// Canonicalizes an email for account lookup, registration, and rate limiting.
+pub(super) fn normalize_email(email: &str) -> String {
+    email.trim().to_ascii_lowercase()
+}
 
 /// Checks the syntax and length of a trimmed ASCII email address.
 pub(super) fn valid_email(email: &str) -> bool {

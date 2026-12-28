@@ -10,6 +10,16 @@ use serde_json::json;
 /// API failure response with a stable code and client-safe message.
 #[derive(Clone, Copy)]
 pub(crate) enum HttpError {
+    /// Authentication required.
+    Unauthenticated,
+    /// Permission denied.
+    PermissionDenied,
+    /// Incorrect current password.
+    WrongPassword,
+    /// Account version changed.
+    VersionConflict,
+    /// Too many requests.
+    RateLimited(u64),
     /// No route matched the request path.
     NotFound,
     /// The matched route does not support the request method.
@@ -47,6 +57,11 @@ impl HttpError {
     /// Return the stable machine-readable code independent of the response message.
     pub(crate) const fn code(self) -> &'static str {
         match self {
+            Self::Unauthenticated => "unauthenticated",
+            Self::PermissionDenied => "permission_denied",
+            Self::WrongPassword => "wrong_password",
+            Self::VersionConflict => "version_conflict",
+            Self::RateLimited(_) => "rate_limited",
             Self::NotFound => "not_found",
             Self::MethodNotAllowed => "method_not_allowed",
             Self::DatabaseUnavailable => "database_unavailable",
@@ -71,6 +86,11 @@ impl IntoResponse for HttpError {
     /// Return the status and JSON error and attach the error for request tracing.
     fn into_response(self) -> Response {
         let (status, message) = match self {
+            Self::Unauthenticated => (StatusCode::UNAUTHORIZED, "Authentication required"),
+            Self::PermissionDenied => (StatusCode::FORBIDDEN, "Permission denied"),
+            Self::WrongPassword => (StatusCode::FORBIDDEN, "Incorrect current password"),
+            Self::VersionConflict => (StatusCode::CONFLICT, "Account version changed"),
+            Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "Too many requests"),
             Self::NotFound => (StatusCode::NOT_FOUND, "Resource not found"),
             Self::MethodNotAllowed => (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
             Self::DatabaseUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "Database unavailable"),
@@ -94,13 +114,18 @@ impl IntoResponse for HttpError {
             Self::EmailConflict => (StatusCode::CONFLICT, "Email already registered"),
             Self::OutcomeUnknown => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "The registration outcome could not be confirmed",
+                "The write outcome could not be confirmed",
             ),
             Self::CapacityUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "Service busy"),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
         };
         let body = Json(json!({"error": {"code": self.code(), "message": message}}));
         let mut response = (status, body).into_response();
+        if let Self::RateLimited(seconds) = self {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, seconds.into());
+        }
         response.extensions_mut().insert(self);
         response
     }

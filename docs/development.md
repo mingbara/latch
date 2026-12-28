@@ -4,6 +4,8 @@
 
 ## 已完成
 
+- 階段 3 已整合登入、登出、Me、改密碼、Session 續期與清理、Origin 與 CSRF 防護、限流及 no-store。GET /users 已按 users.read 即時檢查權限，並回傳分頁的公開欄位。
+
 - 已補齊公開與私有項目的英文 rustdoc。[README 閱讀指南](../README.md#閱讀英文-rustdoc)從註冊範例說明如何追蹤 Model、trait、實作和錯誤轉換。
 
 - 註冊流程已按職責拆分 `auth/model.rs`、`dto.rs`、`error.rs` 與 `policy.rs`，User 移至 `users/model.rs`。開發指引已將架構審查納入每次 review。
@@ -15,11 +17,13 @@
 
 ## 待辦
 
-- [ ] 階段 3：實作 Session 登入、登出、Me、改密碼、期限及請求防護。
 - [ ] 階段 4：實作管理員初始化、即時權限判定與讀取 API。
 - [ ] 階段 5：實作管理 API、角色及權限替換、帳號啟停與最後一位管理員保護。
 
 ## 決策
+
+- 使用 tower-sessions-core 0.15 的 Record、Id、SessionStore 及既有 PostgreSQL store。登入建立全新記錄，續期只 UPDATE 仍有效的列，避免 save 的 upsert 在登出後重建 Session。以 expiry_date 欄位判定閒置期限，每次另檢查 issued_at。每分鐘最多清除 500 筆，驗證不依賴排程。
+- 註冊與登入共用程序內的直接連線 IP 額度，不信任轉送標頭。每種限流鍵最多保留 4096 個。正式服務遵守 COOKIE_SECURE，直接使用 app::router 的測試預設 Secure。
 
 - Rustdoc 使用英文，專案指引與交接維持繁體中文。新增或修改程式時同步維護說明，依[第 7 節](spec.md#設定與品質檢查)檢查私有項目、文件連結和範例。階段 3 起沿用這些檢查。
 
@@ -33,6 +37,11 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+
+- 2026-12-28　**架構審查**。依規格第 2、5、7 節追蹤 auth::http → service → PgRegistration，確認雜湊與驗證在交易外共用許可，users::replace_password 以版本條件更新並遞增版本。修正改密碼未共用已回滾交易重試的問題，現在由 finish_write 和 retry_write 共用截止時間及提交分類。提交後以 75 ms 限時清除當前 Session，失敗仍由版本撤銷。共用 UserResponse 移至 users::dto，避免 users 依賴 auth 的 HTTP 型別。確認 CurrentUser 只公開 ID，authorize 即時查權限，業務模組不讀 Cookie。未驗證五倍負載或多程序限流。
+- 2026-12-28　指定的 Sol 實作代理因用量上限中止，主代理接手完成 HTTP、查詢與測試整合。測試庫和冒煙庫分離，未調整既有 migration。已暫存的 flake.nix 和 flake.lock 保持原狀。
+
+- 2026-12-28　階段 3 開工。確認既有 auth_version 可直接使用。為完成第 7 節冒煙測試，提前實作 GET /users 及 users.read 即時檢查，其他讀取 API 和管理員初始化仍排在階段 4。Nix 沙箱無法寫入快取，改在允許的環境執行 nix develop。PostgreSQL 17 只在本機 58583 埠提供本次隔離驗收。
 
 - 2026-12-28　**架構審查通過**。對照 `addcf88`，從設定載入、啟動到註冊的 DTO、Model、policy、service 及 `RegistrationStore`，確認 users 和 roles 共用交易、HTTP 錯誤轉換與關閉流程均未改動。複核已修正的提交結果不明說明，保證範圍限於伺服器的自動重試。確認 auth → http → register 的產出頁面可導覽。
 
@@ -56,11 +65,15 @@
 
 ## 下一步
 
-1. 階段 3 依規格第 2.1、5、6、7 節整合 tower-sessions，實作登入、CurrentUser、Me、登出及修改密碼。驗證 Cookie 輪換、登入版本及期限，確認並行續期不會重建已撤銷的 Session。
-2. 依第 2 節分檔，共用註冊與登入的 Email 正規化、雜湊許可與請求防護。將 Origin、CSRF、no-store 套用到對應路由，註冊與登入須在雜湊前限流。確認移除或過期的 Session 會被拒絕並安排清理。
-3. 用專用測試庫跑第 7 節冒煙及並行測試，驗證登入失敗不洩漏帳號狀態、改密碼後多裝置舊 Cookie 無效。管理員提升仍留階段 4。
+1. 階段 4 先完成 bootstrap-admin。以固定 Admin 角色列鎖序列化提升，測試重複執行、停用帳號及並行初始化。
+2. 沿用 CurrentUser、RequirePermission、PgPermissions 與 users 的分頁契約，補齊使用者詳情、角色及權限讀取 API。直接測試 permission 查詢與管理員讀取流程。
+3. 階段 5 實作管理寫入及最後一位管理員保護。上線前依規格 5.4 驗證負載，並依代理部署方式檢查 IP 限流設定。
 
 ## 驗證結果
+
+- 2026-12-28　階段 3 通過。使用 Nix 工具鏈執行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo test --doc`（1 個範例）、`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-private-items` 全過。初次 Clippy 提示測試模組位置和 ok().expect()，已修正。
+- `TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58583/latch_test cargo test --all-targets --locked` 通過 19 個單元及 23 個整合測試。涵蓋 Session 輪換、到期、並行續期與登出、故障恢復、改密碼後跨裝置撤銷、並行更新只成功一次、40001 回滾重試、撤權、分頁及限流。
+- `target/debug/server --migrate` 初始化 latch_smoke_test。以受限帳號及 `APP_ENV=production COOKIE_SECURE=true RUST_LOG=trace target/debug/server` 在 loopback 執行 Python HTTPConnection 冒煙測試。註冊、登入、Me、列表、登出、重送舊 Cookie 依序回 201、200、200、403、204、401。改密碼回 204，舊 Cookie 與舊密碼各回 401，新密碼登入回 200。確認 Cookie 屬性與 no-store，日誌沒有測試信箱、密碼、PHC、Cookie 值及連線字串。此次使用 HTTPS Origin 模擬反向代理後端，未驗證 TLS 終端。服務正常退出，已用 pg_ctl stop 關閉隔離叢集。
 
 - 2026-12-28　英文 rustdoc 初次嚴格建置發現 `ServerError` 和 `ConfigError` 成員缺少文件，補齊後 `RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps` 及加上 `--document-private-items` 的版本均通過。`cargo clippy --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings` 通過。`cargo test --all-targets` 通過 14 個單元測試與 9 個整合測試，使用隔離 PostgreSQL 17。`cargo test --doc` 通過 1 個 `app::router` 範例。
 

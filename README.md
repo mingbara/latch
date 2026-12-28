@@ -1,6 +1,6 @@
 # Latch
 
-目前提供[實作規格](docs/spec.md)第 2 階段的帳號註冊、資料庫初始化與 `GET /ready`。登入、限流與管理 API 尚未開放，請在隔離的開發環境試用。
+目前提供[實作規格](docs/spec.md)第 3 階段的註冊、登入、登出、個人資料、改密碼與請求防護，以及 `GET /ready` 和需要 `users.read` 的 `GET /users`。管理員初始化及其他管理功能仍在開發中。
 
 開發流程與接續工作記錄在專案指引與交接文件。[開發指引](AGENTS.md)、[開發交接](docs/development.md)
 
@@ -61,6 +61,26 @@ Email 去除前後空白並轉為小寫，同一信箱再次註冊回傳 409。�
 
 `HASH_CONCURRENCY` 控制每個程序同時執行的密碼雜湊數，預設為 2，可設為 1 至 32。每次 Argon2id 運算的記憶體參數為 19 MiB，請依 CPU 和記憶體預算調整後重啟。所有名額都在使用時回傳 503。
 
+## 登入與撤銷
+
+在 Bash 中沿用上方註冊的測試帳號。下列指令刻意保留登入時的 Cookie，確認伺服器在登出後會拒絕同一份憑證。
+
+```bash
+base=http://127.0.0.1:3000
+jar=$(mktemp)
+headers=(-H "Origin: $base" -H 'X-CSRF-Protection: 1' -H 'Content-Type: application/json')
+curl -i "${headers[@]}" -c "$jar" -d '{"email":"reader@example.test","password":"local-only-example-1234"}' "$base/auth/login"
+curl -i -b "$jar" "$base/auth/me"     # 200
+curl -i -b "$jar" "$base/users"       # 403
+curl -i "${headers[@]}" -b "$jar" -X POST "$base/auth/logout"  # 204
+curl -i -b "$jar" "$base/auth/me"     # 401
+rm -f "$jar"
+```
+
+登入與 `GET /auth/me` 回傳公開帳號欄位及當下的角色和權限名稱。Session 閒置滿 24 小時或登入滿 7 天即失效。登出只影響目前裝置。已登入時可用相同標頭及 Cookie 呼叫 `PUT /auth/password`，傳入 `current_password` 與 `new_password`。成功回傳 204，所有裝置都要重新登入。
+
+註冊與登入共用每個來源 IP 每分鐘 30 次的額度，登入另限制每個正規化信箱每分鐘 10 次。收到 429 時依 `Retry-After` 等待。限流以單一程序為單位，來源取自直接連線的位址。經反向代理時，同一代理後的用戶會共用 IP 額度。
+
 ## 執行測試
 
 ```bash
@@ -108,6 +128,8 @@ cargo sqlx migrate run
 正式 API 設定 `APP_ENV=production`、`COOKIE_SECURE=true` 與完整的 HTTPS `APP_ORIGIN`（例如 `https://app.example.com`），改用受限的執行帳號連線。啟動只檢查 schema，該帳號需能讀取 `_sqlx_migrations`、業務表與 Session 表，並有相應 schema 的 `USAGE`。勿授予建表或修改權限目錄的權限。
 
 註冊另外需要在 `users` 與 `user_roles` 上的 `INSERT` 權限。帳號及預設角色在同一筆交易中寫入，任一步驟失敗都不會留下未指派角色的帳號。
+
+登入、續期、撤銷與過期清理需要 `tower_sessions.session` 上的 `INSERT`、`UPDATE`、`DELETE`。改密碼需要 `users` 上的 `UPDATE (password_hash, auth_version, updated_at)`。
 
 ## 第一位管理員
 

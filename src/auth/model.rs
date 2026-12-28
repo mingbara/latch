@@ -1,4 +1,4 @@
-//! Validated input for creating an account.
+//! Authentication use-case inputs, outputs, and validation.
 
 use super::{error::InvalidRegistration, policy};
 
@@ -26,7 +26,7 @@ impl Registration {
             return Err(InvalidRegistration::Password);
         }
         Ok(Self {
-            email: email.to_ascii_lowercase(),
+            email: policy::normalize_email(email),
             password,
         })
     }
@@ -35,6 +35,16 @@ impl Registration {
     pub(super) fn into_parts(self) -> (String, String) {
         (self.email, self.password)
     }
+}
+
+/// The account projection returned by login and the self-service query.
+pub(super) struct Me {
+    /// The public account fields.
+    pub(super) user: crate::users::User,
+    /// Assigned role names, sorted and deduplicated.
+    pub(super) roles: Vec<String>,
+    /// Effective permission names, sorted and deduplicated.
+    pub(super) permissions: Vec<String>,
 }
 
 #[cfg(test)]

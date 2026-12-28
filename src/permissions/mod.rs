@@ -31,3 +31,6 @@ pub const CATALOG: [&str; 8] = [
     ROLES_DELETE,
     PERMISSIONS_READ,
 ];
+
+mod postgres;
+pub(crate) use postgres::PgPermissions;

@@ -126,12 +126,24 @@ pub async fn migrate() -> Result<(), ServerError> {
 /// Serving or shutdown can return [`ServerError::Serve`], [`ServerError::Signal`],
 /// [`ServerError::DrainTimeout`], or [`ServerError::PoolCloseTimeout`].
 pub async fn serve(config: Config) -> Result<(), ServerError> {
+    let secure = config.cookie_secure();
     let options = config
         .database
         .options([("statement_timeout", "3s"), ("lock_timeout", "1s")]);
     let pool = connect(options).await?;
-    let http = router_with_hash_concurrency(pool.clone(), &config.origin, config.hash_concurrency);
-    let result = serve_with_pool(config.bind_addr, config.environment, &pool, http).await;
+    let sessions = auth::Sessions::new(pool.clone(), secure);
+    let limits = auth::AuthLimits::new();
+    let http = build_router(
+        pool.clone(),
+        &config.origin,
+        config.hash_concurrency,
+        sessions.clone(),
+        limits.clone(),
+    );
+    let result = tokio::select! {
+        result=serve_with_pool(config.bind_addr, config.environment, &pool, http)=>result,
+        never=maintain_sessions(sessions,limits)=>match never {},
+    };
     let close = close_pool(&pool).await;
     result.and(close)
 }
@@ -178,12 +190,15 @@ async fn serve_with_pool(
         .map_err(ServerError::Bind)?;
     tracing::info!(bind_addr = %listener.local_addr().map_err(ServerError::Bind)?, ?environment, "HTTP server ready");
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let server = axum::serve(listener, http)
-        .with_graceful_shutdown(async {
-            // Closing the sender also requests shutdown.
-            let _ = shutdown_rx.await;
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        http.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        // Closing the sender also requests shutdown.
+        let _ = shutdown_rx.await;
+    })
+    .into_future();
     tokio::pin!(server);
 
     let signal = async {
@@ -212,7 +227,8 @@ async fn serve_with_pool(
 
 /// Build the HTTP router with a shared PostgreSQL pool and default hash concurrency.
 ///
-/// Supply the canonical HTTP or HTTPS origin expected in registration requests.
+/// Supply the canonical origin for mutations. This helper always issues Secure cookies.
+/// The server uses the transport policy from its validated configuration.
 /// The caller provides a pool whose schema is ready before accepting traffic.
 ///
 /// # Examples
@@ -232,19 +248,70 @@ async fn serve_with_pool(
 /// # }
 /// ```
 pub fn router(pool: PgPool, origin: &str) -> Router {
-    router_with_hash_concurrency(pool, origin, DEFAULT_HASH_CONCURRENCY)
+    build_router(
+        pool.clone(),
+        origin,
+        DEFAULT_HASH_CONCURRENCY,
+        auth::Sessions::new(pool, true),
+        auth::AuthLimits::new(),
+    )
 }
 
-/// Assemble readiness and registration routes with the chosen hash concurrency.
-fn router_with_hash_concurrency(pool: PgPool, origin: &str, hash_concurrency: usize) -> Router {
+/// Periodically prune inactive rate counters and a bounded batch of expired sessions.
+async fn maintain_sessions(
+    sessions: auth::Sessions,
+    limits: auth::AuthLimits,
+) -> std::convert::Infallible {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        limits.prune();
+        let span = tracing::info_span!("session_cleanup", run_id=%Uuid::new_v4(), trace_id=%Uuid::new_v4());
+        async {
+            match sessions.cleanup_expired().await {
+                Ok(removed) => tracing::info!(removed, "expired sessions removed"),
+                Err(_) => tracing::warn!(
+                    operation = "session_cleanup",
+                    outcome = "failure",
+                    "session cleanup failed"
+                ),
+            }
+        }
+        .instrument(span)
+        .await;
+    }
+}
+
+/// Inject account, authorization and session adapters into the HTTP routes.
+fn build_router(
+    pool: PgPool,
+    origin: &str,
+    hash_concurrency: usize,
+    sessions: auth::Sessions,
+    limits: auth::AuthLimits,
+) -> Router {
+    use crate::{extractors, permissions, users};
+    let accounts = auth::PgRegistration(pool.clone());
+    let directory = Router::new()
+        .route("/users", get(users::list))
+        .route_layer(middleware::from_fn_with_state(
+            extractors::RequirePermission(permissions::USERS_READ),
+            extractors::authorize,
+        ))
+        .layer(axum::Extension(permissions::PgPermissions(pool.clone())))
+        .with_state(users::PgUsers(pool.clone()));
     Router::new()
         .route("/ready", get(ready))
-        .with_state(pool.clone())
+        .with_state(pool)
+        .merge(directory)
         .merge(auth::router(
-            auth::PgRegistration(pool),
+            accounts.clone(),
             auth::PasswordHasher::new(hash_concurrency),
             origin,
+            sessions.clone(),
+            limits,
         ))
+        .layer(axum::Extension(accounts))
+        .layer(axum::Extension(sessions))
         .method_not_allowed_fallback(|| async { HttpError::MethodNotAllowed })
         .fallback(|| async { HttpError::NotFound })
         .layer(middleware::from_fn(trace_request))
@@ -295,7 +362,7 @@ async fn ready(State(pool): State<PgPool>) -> Result<Json<serde_json::Value>, Ht
 /// Assign fresh request and trace identifiers and enforce the request deadline.
 ///
 /// Logs matched route templates and sanitized error codes. Returns the request
-/// identifier on every response and prevents caching registration responses.
+/// identifier on every response and prevents caching personal responses.
 async fn trace_request(mut request: Request, next: Next) -> Response {
     let request_id = Uuid::new_v4();
     let trace_id = Uuid::new_v4();
@@ -303,7 +370,7 @@ async fn trace_request(mut request: Request, next: Next) -> Response {
         .extensions()
         .get::<MatchedPath>()
         .map_or("<unmatched>", MatchedPath::as_str);
-    let no_store = route == auth::REGISTER_PATH;
+    let no_store = route.starts_with("/auth/") || route == "/users";
     let span = tracing::info_span!(
         "http_request",
         %request_id,

@@ -1,4 +1,4 @@
-//! Account registration and its HTTP boundary.
+//! Account authentication and its HTTP boundary.
 //!
 //! The [HTTP layer](self::http) validates the request and passes the
 //! command to the [registration service](service::register). The service hashes
@@ -13,8 +13,12 @@ mod model;
 mod password;
 mod policy;
 mod postgres;
+mod rate_limit;
 mod service;
+mod session;
+pub(crate) use rate_limit::AuthLimits;
+pub(crate) use session::{Sessions, VerifiedSession};
 
-pub(crate) use http::{REGISTER_PATH, router};
+pub(crate) use http::router;
 pub(crate) use password::PasswordHasher;
 pub(crate) use postgres::PgRegistration;
