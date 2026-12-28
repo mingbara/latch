@@ -1,6 +1,6 @@
 # Latch
 
-目前提供[實作規格](docs/spec.md)第 1 階段的資料庫初始化與 `GET /ready`。註冊、登入與管理 API 尚未開放。
+目前提供[實作規格](docs/spec.md)第 2 階段的帳號註冊、資料庫初始化與 `GET /ready`。登入、限流與管理 API 尚未開放，請在隔離的開發環境試用。
 
 開發流程與接續工作記錄在專案指引與交接文件。[開發指引](AGENTS.md)、[開發交接](docs/development.md)
 
@@ -25,6 +25,24 @@ curl --fail --retry 10 --retry-delay 1 http://127.0.0.1:3000/ready
 ```
 
 停止服務時執行 `docker compose down`，開發資料會保留在 `pgdata` 卷。
+
+## 註冊一般帳號
+
+使用本機開發設定及新的測試信箱執行。若調整過 `APP_ORIGIN`，請一併更新 Origin 標頭。
+
+```bash
+curl -i http://127.0.0.1:3000/auth/register \
+  -H 'Origin: http://127.0.0.1:3000' \
+  -H 'X-CSRF-Protection: 1' \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"reader@example.test","password":"local-only-example-1234"}'
+```
+
+成功回傳 201 與帳號的 `id`、`email`、`is_active`、`created_at`、`updated_at`。系統只指派 User 角色，註冊後不會自動登入。請保留回應中的 UUID，日後可用於本機管理員初始化。
+
+Email 去除前後空白並轉為小寫，同一信箱再次註冊回傳 409。密碼長度為 15 至 128 個 Unicode 字元，包含前後空白。請求只能包含範例中的兩個欄位，夾帶 `role_ids` 會回傳 422。
+
+`HASH_CONCURRENCY` 控制每個程序同時執行的密碼雜湊數，預設為 2，可設為 1 至 32。每次 Argon2id 運算的記憶體參數為 19 MiB，請依 CPU 和記憶體預算調整後重啟。所有名額都在使用時回傳 503。
 
 ## 執行測試
 
@@ -71,6 +89,8 @@ cargo sqlx migrate run
 ```
 
 正式 API 設定 `APP_ENV=production`、`COOKIE_SECURE=true` 與完整的 HTTPS `APP_ORIGIN`（例如 `https://app.example.com`），改用受限的執行帳號連線。啟動只檢查 schema，該帳號需能讀取 `_sqlx_migrations`、業務表與 Session 表，並有相應 schema 的 `USAGE`。勿授予建表或修改權限目錄的權限。
+
+註冊另外需要在 `users` 與 `user_roles` 上的 `INSERT` 權限。帳號及預設角色在同一筆交易中寫入，任一步驟失敗都不會留下未指派角色的帳號。
 
 ## 第一位管理員
 

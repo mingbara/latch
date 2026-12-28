@@ -28,6 +28,7 @@ services:
       BIND_ADDR: 0.0.0.0:3000
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       APP_ENV: ${APP_ENV:-development}
+      HASH_CONCURRENCY: ${HASH_CONCURRENCY:-2}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

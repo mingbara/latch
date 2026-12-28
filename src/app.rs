@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{MatchedPath, Request, State},
-    http::HeaderValue,
+    http::{HeaderValue, header::CACHE_CONTROL},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -20,12 +20,18 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use thiserror::Error;
-use tokio::{net::TcpListener, signal, sync::oneshot, time::timeout};
+use tokio::{
+    net::TcpListener,
+    signal,
+    sync::oneshot,
+    time::{timeout, timeout_at},
+};
 use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::{
-    config::{Config, ConfigError, Environment, database_from_env},
+    auth,
+    config::{Config, ConfigError, DEFAULT_HASH_CONCURRENCY, Environment, database_from_env},
     database,
     error::HttpError,
 };
@@ -36,6 +42,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 const POOL_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_ID_HEADER: &str = "x-request-id";
+
+#[derive(Clone, Copy)]
+pub(crate) struct RequestDeadline(pub(crate) Instant);
 
 /// Startup and server runtime failures with safe diagnostic messages.
 #[derive(Debug, Error)]
@@ -84,7 +93,8 @@ pub async fn serve(config: Config) -> Result<(), ServerError> {
         .database
         .options([("statement_timeout", "3s"), ("lock_timeout", "1s")]);
     let pool = connect(options).await?;
-    let result = serve_with_pool(config.bind_addr, config.environment, &pool).await;
+    let http = router_with_hash_concurrency(pool.clone(), &config.origin, config.hash_concurrency);
+    let result = serve_with_pool(config.bind_addr, config.environment, &pool, http).await;
     let close = close_pool(&pool).await;
     result.and(close)
 }
@@ -107,6 +117,7 @@ async fn serve_with_pool(
     bind_addr: std::net::SocketAddr,
     environment: Environment,
     pool: &PgPool,
+    http: Router,
 ) -> Result<(), ServerError> {
     match environment {
         Environment::Development => database::initialize(pool)
@@ -125,7 +136,7 @@ async fn serve_with_pool(
         .map_err(ServerError::Bind)?;
     tracing::info!(bind_addr = %listener.local_addr().map_err(ServerError::Bind)?, ?environment, "HTTP server ready");
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let server = axum::serve(listener, router(pool.clone()))
+    let server = axum::serve(listener, http)
         .with_graceful_shutdown(async {
             // Closing the sender also requests shutdown.
             let _ = shutdown_rx.await;
@@ -158,13 +169,18 @@ async fn serve_with_pool(
 }
 
 /// Build the HTTP application around the shared PostgreSQL pool.
-pub fn router(pool: PgPool) -> Router {
+pub fn router(pool: PgPool, origin: &str) -> Router {
+    router_with_hash_concurrency(pool, origin, DEFAULT_HASH_CONCURRENCY)
+}
+
+fn router_with_hash_concurrency(pool: PgPool, origin: &str, hash_concurrency: usize) -> Router {
     Router::new()
         .route("/ready", get(ready))
+        .with_state(pool.clone())
+        .merge(auth::router(pool, origin, hash_concurrency))
         .method_not_allowed_fallback(|| async { HttpError::MethodNotAllowed })
         .fallback(|| async { HttpError::NotFound })
         .layer(middleware::from_fn(trace_request))
-        .with_state(pool)
 }
 
 async fn ready(State(pool): State<PgPool>) -> Result<Json<serde_json::Value>, HttpError> {
@@ -205,13 +221,14 @@ async fn ready(State(pool): State<PgPool>) -> Result<Json<serde_json::Value>, Ht
     Ok(Json(json!({"status": "ready"})))
 }
 
-async fn trace_request(request: Request, next: Next) -> Response {
+async fn trace_request(mut request: Request, next: Next) -> Response {
     let request_id = Uuid::new_v4();
     let trace_id = Uuid::new_v4();
     let route = request
         .extensions()
         .get::<MatchedPath>()
         .map_or("<unmatched>", MatchedPath::as_str);
+    let no_store = route == auth::REGISTER_PATH;
     let span = tracing::info_span!(
         "http_request",
         %request_id,
@@ -222,9 +239,16 @@ async fn trace_request(request: Request, next: Next) -> Response {
 
     async move {
         let started = Instant::now();
-        let mut response = timeout(REQUEST_TIMEOUT, next.run(request))
+        let deadline = started + REQUEST_TIMEOUT;
+        request.extensions_mut().insert(RequestDeadline(deadline));
+        let mut response = timeout_at(deadline.into(), next.run(request))
             .await
             .unwrap_or_else(|_| HttpError::RequestTimeout.into_response());
+        if no_store {
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
         response.headers_mut().insert(
             REQUEST_ID_HEADER,
             HeaderValue::from_str(&request_id.to_string())
@@ -244,7 +268,6 @@ async fn trace_request(request: Request, next: Next) -> Response {
                 .extensions()
                 .get::<HttpError>()
                 .map(|error| error.code()),
-            retry_count = 0,
             "HTTP request completed"
         );
         response

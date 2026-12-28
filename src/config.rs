@@ -8,6 +8,7 @@ use url::{Host, Url};
 
 const DEFAULT_BIND_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 3000);
+pub(crate) const DEFAULT_HASH_CONCURRENCY: usize = 2;
 
 /// Determines whether server startup may manage the database schema.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,8 +22,9 @@ pub struct Config {
     pub(crate) database: PgConnectOptions,
     pub(crate) bind_addr: SocketAddr,
     pub(crate) environment: Environment,
-    origin: String,
+    pub(crate) origin: String,
     cookie_secure: bool,
+    pub(crate) hash_concurrency: usize,
 }
 
 /// Invalid or missing startup settings.
@@ -42,6 +44,8 @@ pub enum ConfigError {
     InvalidOrigin,
     #[error("COOKIE_SECURE must be true or false")]
     InvalidCookieSecure,
+    #[error("HASH_CONCURRENCY must be an integer from 1 to 32")]
+    InvalidHashConcurrency,
     #[error("HTTP origins and insecure cookies require development mode and a loopback origin")]
     InsecureSettings,
 }
@@ -58,12 +62,15 @@ impl Config {
         let environment = optional_env("APP_ENV", ConfigError::InvalidAppEnvironment)?;
         let origin = optional_env("APP_ORIGIN", ConfigError::InvalidOrigin)?;
         let cookie_secure = optional_env("COOKIE_SECURE", ConfigError::InvalidCookieSecure)?;
+        let hash_concurrency =
+            optional_env("HASH_CONCURRENCY", ConfigError::InvalidHashConcurrency)?;
         Self::parse(
             database,
             bind_addr.as_deref(),
             environment.as_deref(),
             origin.as_deref(),
             cookie_secure.as_deref(),
+            hash_concurrency.as_deref(),
         )
     }
 
@@ -83,6 +90,7 @@ impl Config {
         environment: Option<&str>,
         origin: Option<&str>,
         cookie_secure: Option<&str>,
+        hash_concurrency: Option<&str>,
     ) -> Result<Self, ConfigError> {
         let bind_addr = match bind_addr {
             Some(value) => value.parse().map_err(|_| ConfigError::InvalidBindAddr)?,
@@ -122,7 +130,19 @@ impl Config {
             environment,
             origin: origin.to_owned(),
             cookie_secure,
+            hash_concurrency: parse_hash_concurrency(hash_concurrency)?,
         })
+    }
+}
+
+fn parse_hash_concurrency(value: Option<&str>) -> Result<usize, ConfigError> {
+    match value {
+        None => Ok(DEFAULT_HASH_CONCURRENCY),
+        Some(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| (1..=32).contains(limit))
+            .ok_or(ConfigError::InvalidHashConcurrency),
     }
 }
 
@@ -166,7 +186,22 @@ mod tests {
             environment,
             origin,
             cookie_secure,
+            None,
         )
+    }
+
+    #[test]
+    fn validates_hash_concurrency_bounds() -> Result<(), ConfigError> {
+        assert_eq!(parse_hash_concurrency(None)?, 2);
+        assert_eq!(parse_hash_concurrency(Some("1"))?, 1);
+        assert_eq!(parse_hash_concurrency(Some("32"))?, 32);
+        for value in ["0", "33", "-1", "auto", ""] {
+            assert!(matches!(
+                parse_hash_concurrency(Some(value)),
+                Err(ConfigError::InvalidHashConcurrency)
+            ));
+        }
+        Ok(())
     }
 
     #[test]

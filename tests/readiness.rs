@@ -15,7 +15,7 @@ async fn closed_pool_returns_a_sanitized_503_with_a_new_request_id()
 -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/latch_test")?;
     pool.close().await;
-    let response = router(pool)
+    let response = router(pool, "https://app.example.test")
         .oneshot(
             Request::get("/ready")
                 .header("x-request-id", "untrusted")
@@ -51,13 +51,14 @@ async fn postgres_readiness_recovers_after_pool_exhaustion()
     let connection = pool.acquire().await?;
     let unavailable = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        router(pool.clone()).oneshot(Request::get("/ready").body(Body::empty())?),
+        router(pool.clone(), "https://app.example.test")
+            .oneshot(Request::get("/ready").body(Body::empty())?),
     )
     .await??;
     assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
     drop(connection);
 
-    let response = router(pool.clone())
+    let response = router(pool.clone(), "https://app.example.test")
         .oneshot(Request::get("/ready").body(Body::empty())?)
         .await?;
     pool.close().await;
@@ -75,7 +76,7 @@ async fn postgres_readiness_recovers_after_pool_exhaustion()
 async fn router_errors_have_json_codes_and_request_ids() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/latch_test")?;
     pool.close().await;
-    let app = router(pool);
+    let app = router(pool, "https://app.example.test");
     let mut previous_id = None;
     for (path, status, code) in [
         ("/missing", StatusCode::NOT_FOUND, "not_found"),

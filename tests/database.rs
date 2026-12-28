@@ -1,38 +1,21 @@
+mod common;
+
 use latch::{
     database::{DatabaseError, initialize, verify},
     permissions,
     roles::{ADMIN_ROLE_ID, USER_ROLE_ID},
 };
 use sqlx::{
-    ConnectOptions, PgPool,
+    PgPool,
     postgres::{PgConnectOptions, PgPoolOptions, PgQueryResult},
 };
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+use common::{TestResult, with_test_database};
 
 #[tokio::test]
 async fn initializes_a_fresh_database_and_preserves_it_on_restart() -> TestResult {
-    let url = std::env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
-    let options: PgConnectOptions = url
-        .parse()
-        .map_err(|_| "TEST_DATABASE_URL must be a valid PostgreSQL URL")?;
-    if options.get_database() != Some("latch_test") {
-        return Err("TEST_DATABASE_URL must point to latch_test".into());
-    }
-    let options = options.disable_statement_logging();
-    let control = PgPoolOptions::new().connect_with(options.clone()).await?;
-    let database = format!("latch_test_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {database} TEMPLATE template0"))
-        .execute(&control)
-        .await?;
-
-    // Keep cleanup outside the task so it also runs after a failed assertion.
-    let result = tokio::spawn(check_database(options.database(&database))).await;
-    sqlx::query(&format!("DROP DATABASE {database} WITH (FORCE)"))
-        .execute(&control)
-        .await?;
-    result?
+    with_test_database(check_database).await
 }
 
 async fn check_database(options: PgConnectOptions) -> TestResult {
