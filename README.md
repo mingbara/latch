@@ -81,6 +81,21 @@ rm -f "$jar"
 
 註冊與登入共用每個來源 IP 每分鐘 30 次的額度，登入另限制每個正規化信箱每分鐘 10 次。收到 429 時依 `Retry-After` 等待。限流以單一程序為單位，來源取自直接連線的位址。經反向代理時，同一代理後的用戶會共用 IP 額度。
 
+## 用請求識別碼排查延遲
+
+以回應的 `X-Request-ID` 搜尋伺服器日誌中的 `request_id`。預設的 `info` 層級會記錄成功與失敗事件。以管理員讀取 `GET /users` 為例，依序查看 `users.is_current`、`permissions.allows`、`authorize` 和 `users.page`。權限查詢成功只表示資料庫回應正常，是否放行以 `authorize` 的 `allowed` 為準。
+
+業務讀取的 `pool_wait_ms` 是取得連線的耗時，`query_ms` 是取得連線後執行查詢與解碼的耗時，兩者都保留小數。分頁的 `query_ms` 涵蓋同一筆唯讀交易中的總數與資料查詢。失敗時依 `error_code` 區分原因。
+
+| 代碼 | 判讀 |
+|---|---|
+| `pool_timeout` | 取得連線逾時，查詢尚未開始，`query_ms` 為 0 |
+| `query_canceled` | PostgreSQL 取消查詢，可能是 statement_timeout 或外部取消 |
+| `lock_timeout` | 目前的讀取查詢等待鎖逾時 |
+| `connection`、`decode`、`sql_error` | 連線故障、欄位解碼失敗、其他資料庫錯誤 |
+
+登入或註冊變慢時，查看 `verify_password` 或 `hash_password`。工作開始時的 `in_flight` 包含已取得名額的排隊和執行中工作，`concurrency_limit` 是程序上限。`queue_duration_ms` 計算送出工作到 blocking worker 開始執行的時間。名額用盡時立即拒絕，記錄 `capacity_unavailable`。
+
 ## 執行測試
 
 ```bash

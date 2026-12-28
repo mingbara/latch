@@ -1,4 +1,6 @@
 //! Bounded Argon2id password hashing and verification on Tokio blocking workers.
+//!
+//! Worker events share the request span and record capacity, timing, and outcome.
 
 use std::{sync::Arc, time::Instant};
 
@@ -26,6 +28,8 @@ const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$9wpmmgSZNTWB68OY4z90ig$
 pub(crate) struct PasswordHasher {
     /// The shared permits held until the blocking tasks finish.
     slots: Arc<Semaphore>,
+    /// The configured number of queued and running jobs permitted together.
+    concurrency: usize,
 }
 
 /// Manages hashing capacity and runs password hashing off the async executor.
@@ -38,6 +42,7 @@ impl PasswordHasher {
     pub(crate) fn new(concurrency: usize) -> Self {
         Self {
             slots: Arc::new(Semaphore::new(concurrency)),
+            concurrency,
         }
     }
 
@@ -77,26 +82,41 @@ impl PasswordHasher {
     }
 
     /// Runs a password operation with a permit held for the life of the blocking task.
+    ///
+    /// Reports a snapshot of occupied slots and the time spent waiting for a
+    /// blocking worker. Admission uses an immediate permit check.
+    ///
+    /// # Errors
+    ///
+    /// Returns a capacity error for rejected jobs and propagates worker failures.
     async fn run<T: Send + 'static>(
         &self,
         operation: &'static str,
         work: impl FnOnce() -> Result<T, PasswordError> + Send + 'static,
     ) -> Result<T, PasswordError> {
-        let permit = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| PasswordError::Capacity)?;
+        let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+            tracing::warn!(
+                operation,
+                concurrency_limit = self.concurrency,
+                outcome = "rejected",
+                error_code = "capacity_unavailable",
+                "password operation rejected"
+            );
+            return Err(PasswordError::Capacity);
+        };
         let span = tracing::Span::current();
+        let concurrency_limit = self.concurrency;
         let queued_at = Instant::now();
         spawn_blocking(move || {
             // A canceled HTTP future cannot stop blocking work or release its slot.
-            let _permit = permit;
             span.in_scope(|| {
                 let started = Instant::now();
+                let in_flight = concurrency_limit - permit.semaphore().available_permits();
                 let result = work();
                 tracing::info!(
                     operation,
+                    concurrency_limit,
+                    in_flight,
                     queue_duration_ms = (started - queued_at).as_millis() as u64,
                     duration_ms = started.elapsed().as_millis() as u64,
                     outcome = if result.is_ok() { "success" } else { "failure" },
@@ -153,7 +173,7 @@ fn verify_password(password: &str, phc: &str) -> Result<bool, PasswordError> {
 
 #[cfg(test)]
 mod tests {
-    //! Check encoded hash parameters, salt freshness, and capacity limits.
+    //! Check hash parameters, fresh salts, and worker capacity across cancellation.
 
     use super::*;
 
@@ -213,5 +233,36 @@ mod tests {
         assert!(matches!(result, Err(RegistrationError::HashCapacity)));
         let result = hasher.verify("test password characters".into(), None).await;
         assert!(matches!(result, Err(PasswordError::Capacity)));
+    }
+
+    #[tokio::test]
+    async fn dropping_request_keeps_worker_slot_until_completion() {
+        let hasher = PasswordHasher::new(1);
+        let (started, worker_started) = tokio::sync::oneshot::channel();
+        let (finish, worker_can_finish) = std::sync::mpsc::channel();
+        let mut pending = Box::pin(hasher.run("test_password_work", move || {
+            started.send(()).expect("request still polling");
+            worker_can_finish.recv().expect("release worker");
+            Ok(())
+        }));
+        tokio::select! {
+            started = worker_started => started.expect("worker started"),
+            result = &mut pending => panic!("worker finished early: {result:?}"),
+        }
+        drop(pending);
+
+        let result: Result<(), PasswordError> = hasher
+            .run("test_password_work", || {
+                panic!("saturated worker must not run")
+            })
+            .await;
+        assert!(matches!(result, Err(PasswordError::Capacity)));
+
+        finish.send(()).expect("worker still running");
+        let _recovered =
+            tokio::time::timeout(std::time::Duration::from_secs(5), hasher.slots.acquire())
+                .await
+                .expect("worker released its slot")
+                .expect("slot recovered");
     }
 }

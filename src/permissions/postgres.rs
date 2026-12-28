@@ -3,6 +3,8 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::database::read::observe_read;
+
 use super::{
     PermissionQueryError,
     model::Permission,
@@ -37,17 +39,20 @@ impl PgPermissions {
 impl EffectivePermissions for PgPermissions {
     /// Check the committed assignment and grant tables on the primary connection.
     async fn allows(&self, actor: Uuid, code: &str) -> Result<bool, PermissionQueryError> {
-        sqlx::query_scalar(
-            "SELECT EXISTS(
-                 SELECT 1 FROM user_roles ur
-                 JOIN role_permissions rp ON ur.role_id = rp.role_id
-                 JOIN permissions p ON p.id = rp.permission_id
-                 WHERE ur.user_id = $1 AND p.name = $2
-             )",
-        )
-        .bind(actor)
-        .bind(code)
-        .fetch_one(&self.0)
+        observe_read(&self.0, "permissions.allows", async |connection| {
+            sqlx::query_scalar(
+                "SELECT EXISTS(
+                     SELECT 1 FROM user_roles ur
+                     JOIN role_permissions rp ON ur.role_id = rp.role_id
+                     JOIN permissions p ON p.id = rp.permission_id
+                     WHERE ur.user_id = $1 AND p.name = $2
+                 )",
+            )
+            .bind(actor)
+            .bind(code)
+            .fetch_one(connection)
+            .await
+        })
         .await
         .map_err(|_| PermissionQueryError)
     }
@@ -57,10 +62,13 @@ impl EffectivePermissions for PgPermissions {
 impl PermissionCatalog for PgPermissions {
     /// Query public catalog fields in ascending name order.
     async fn catalog(&self) -> Result<Vec<Permission>, PermissionQueryError> {
-        let rows = sqlx::query_as("SELECT id, name, description FROM permissions ORDER BY name")
-            .fetch_all(&self.0)
-            .await
-            .map_err(|_| PermissionQueryError)?;
+        let rows = observe_read(&self.0, "permissions.catalog", async |connection| {
+            sqlx::query_as("SELECT id, name, description FROM permissions ORDER BY name")
+                .fetch_all(connection)
+                .await
+        })
+        .await
+        .map_err(|_| PermissionQueryError)?;
         Ok(rows
             .into_iter()
             .map(|(id, name, description)| Permission {

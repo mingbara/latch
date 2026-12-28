@@ -1,10 +1,13 @@
 //! PostgreSQL account queries and writes owned by the users module.
 
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 use super::{User, model::UserDetail, query::UserQueries};
-use crate::query::{PageWindow, QueryUnavailable};
+use crate::{
+    database::read::observe_read,
+    query::{PageWindow, QueryUnavailable},
+};
 
 /// Inserts an account through the caller’s connection and returns its public fields.
 ///
@@ -49,10 +52,13 @@ pub(crate) async fn credentials(
     pool: &sqlx::PgPool,
     email: &str,
 ) -> Result<Option<super::Credentials>, sqlx::Error> {
-    let row = sqlx::query_as("SELECT id, auth_version, password_hash FROM users WHERE email = $1")
-        .bind(email)
-        .fetch_optional(pool)
-        .await?;
+    let row = observe_read(pool, "users.credentials", async |connection| {
+        sqlx::query_as("SELECT id, auth_version, password_hash FROM users WHERE email = $1")
+            .bind(email)
+            .fetch_optional(connection)
+            .await
+    })
+    .await?;
     Ok(row.map(
         |(user_id, auth_version, password_hash)| super::Credentials {
             user_id,
@@ -72,14 +78,17 @@ pub(crate) async fn is_current(
     user_id: Uuid,
     auth_version: i64,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM users WHERE id = $1 AND auth_version = $2 AND is_active
-         )",
-    )
-    .bind(user_id)
-    .bind(auth_version)
-    .fetch_one(pool)
+    observe_read(pool, "users.is_current", async |connection| {
+        sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM users WHERE id = $1 AND auth_version = $2 AND is_active
+             )",
+        )
+        .bind(user_id)
+        .bind(auth_version)
+        .fetch_one(connection)
+        .await
+    })
     .await
 }
 
@@ -93,12 +102,15 @@ pub(crate) async fn active_password_hash(
     user_id: Uuid,
     auth_version: i64,
 ) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT password_hash FROM users WHERE id = $1 AND auth_version = $2 AND is_active",
-    )
-    .bind(user_id)
-    .bind(auth_version)
-    .fetch_optional(pool)
+    observe_read(pool, "users.active_password_hash", async |connection| {
+        sqlx::query_scalar(
+            "SELECT password_hash FROM users WHERE id = $1 AND auth_version = $2 AND is_active",
+        )
+        .bind(user_id)
+        .bind(auth_version)
+        .fetch_optional(connection)
+        .await
+    })
     .await
 }
 
@@ -140,25 +152,27 @@ pub(crate) struct PgUsers(
 impl UserQueries for PgUsers {
     /// Read the page and its count in a read-only snapshot.
     async fn page(&self, window: &PageWindow) -> Result<(Vec<User>, i64), QueryUnavailable> {
-        let mut tx = self.0.begin().await.map_err(|_| QueryUnavailable)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| QueryUnavailable)?;
-        let total = sqlx::query_scalar("SELECT count(*) FROM users")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|_| QueryUnavailable)?;
-        let rows = sqlx::query_as(
-            "SELECT id, email, is_active, created_at, updated_at
-             FROM users ORDER BY created_at, id LIMIT $1 OFFSET $2",
-        )
-        .bind(window.limit())
-        .bind(window.offset())
-        .fetch_all(&mut *tx)
+        let (rows, total) = observe_read(&self.0, "users.page", async |connection| {
+            let mut tx = connection.begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *tx)
+                .await?;
+            let total = sqlx::query_scalar("SELECT count(*) FROM users")
+                .fetch_one(&mut *tx)
+                .await?;
+            let rows = sqlx::query_as(
+                "SELECT id, email, is_active, created_at, updated_at
+                 FROM users ORDER BY created_at, id LIMIT $1 OFFSET $2",
+            )
+            .bind(window.limit())
+            .bind(window.offset())
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok((rows, total))
+        })
         .await
         .map_err(|_| QueryUnavailable)?;
-        tx.commit().await.map_err(|_| QueryUnavailable)?;
         let users = rows
             .into_iter()
             .map(|(id, email, is_active, created_at, updated_at)| User {
@@ -174,13 +188,16 @@ impl UserQueries for PgUsers {
 
     /// Read the account and its role IDs in one statement snapshot.
     async fn detail(&self, id: Uuid) -> Result<Option<UserDetail>, QueryUnavailable> {
-        let row = sqlx::query_as(
-            "SELECT id, email, is_active, created_at, updated_at,
-                    ARRAY(SELECT role_id FROM user_roles WHERE user_id = users.id ORDER BY role_id)
-             FROM users WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.0)
+        let row = observe_read(&self.0, "users.detail", async |connection| {
+            sqlx::query_as(
+                "SELECT id, email, is_active, created_at, updated_at,
+                        ARRAY(SELECT role_id FROM user_roles WHERE user_id = users.id ORDER BY role_id)
+                 FROM users WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_optional(connection)
+            .await
+        })
         .await
         .map_err(|_| QueryUnavailable)?;
         Ok(row.map(

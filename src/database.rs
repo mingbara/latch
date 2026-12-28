@@ -1,4 +1,4 @@
-//! PostgreSQL schema initialization and read-only verification.
+//! Shared PostgreSQL operations and schema lifecycle.
 //!
 //! Business migrations are embedded in the binary. Session schema creation is
 //! handled by the PostgreSQL session store.
@@ -10,6 +10,7 @@ use sqlx::{
 use thiserror::Error;
 use tower_sessions_sqlx_store::PostgresStore;
 
+pub(crate) mod read;
 pub(crate) mod write;
 
 /// Embedded business migrations shared by initialization and verification.

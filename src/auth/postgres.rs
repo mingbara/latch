@@ -5,7 +5,10 @@ use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use crate::{
-    database::write::{AttemptError, WriteError, finish_write, retry_write},
+    database::{
+        read::observe_read,
+        write::{AttemptError, WriteError, finish_write, retry_write},
+    },
     roles,
     users::{self, Credentials, User},
 };
@@ -105,24 +108,28 @@ impl IdentityStore for PgRegistration {
 
 /// Reads the account and its effective authorization in one PostgreSQL snapshot.
 impl MeStore for PgRegistration {
+    /// Read the authenticated account and its effective roles and permissions.
     async fn me(&self, user_id: Uuid, auth_version: i64) -> Result<Option<Me>, AuthError> {
-        let row = sqlx::query_as(
-            "SELECT u.id, u.email, u.is_active, u.created_at, u.updated_at,
-               ARRAY(
-                   SELECT DISTINCT r.name COLLATE \"C\" FROM user_roles ur
-                   JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id ORDER BY 1
-               ),
-               ARRAY(
-                   SELECT DISTINCT p.name COLLATE \"C\" FROM user_roles ur
-                   JOIN role_permissions rp ON rp.role_id = ur.role_id
-                   JOIN permissions p ON p.id = rp.permission_id
-                   WHERE ur.user_id = u.id ORDER BY 1
-               )
-             FROM users u WHERE u.id = $1 AND u.auth_version = $2 AND u.is_active",
-        )
-        .bind(user_id)
-        .bind(auth_version)
-        .fetch_optional(&self.0)
+        let row = observe_read(&self.0, "auth.me", async |connection| {
+            sqlx::query_as(
+                "SELECT u.id, u.email, u.is_active, u.created_at, u.updated_at,
+                   ARRAY(
+                       SELECT DISTINCT r.name COLLATE \"C\" FROM user_roles ur
+                       JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id ORDER BY 1
+                   ),
+                   ARRAY(
+                       SELECT DISTINCT p.name COLLATE \"C\" FROM user_roles ur
+                       JOIN role_permissions rp ON rp.role_id = ur.role_id
+                       JOIN permissions p ON p.id = rp.permission_id
+                       WHERE ur.user_id = u.id ORDER BY 1
+                   )
+                 FROM users u WHERE u.id = $1 AND u.auth_version = $2 AND u.is_active",
+            )
+            .bind(user_id)
+            .bind(auth_version)
+            .fetch_optional(connection)
+            .await
+        })
         .await
         .map_err(|_| AuthError::Unavailable)?;
         Ok(row.map(
