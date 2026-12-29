@@ -8,7 +8,7 @@ from urllib.parse import unquote
 from openapi_spec_validator import validate
 from jsonschema import Draft202012Validator
 
-DOCS = Path(__file__).resolve().parents[1] / "docs"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def resolve(ref):
@@ -132,7 +132,7 @@ def check_operation(method, path, operation, requirement, status):
             assert "retry-after" in {h.lower() for h in response["headers"]}
 
 
-document = json.loads((DOCS / "openapi.json").read_text())
+document = json.loads((ROOT / "contracts" / "openapi.json").read_text())
 assert document["openapi"].startswith("3.1.")
 check_refs(document)
 validate(document)
@@ -140,7 +140,7 @@ cookie, = [name for name, scheme in document["components"]["securitySchemes"].it
            if scheme.get("type") == "apiKey" and scheme.get("in") == "cookie"
            and scheme.get("name") == "latch_session"]
 
-table = (DOCS / "spec.md").read_text().split("## 6. HTTP 契約\n", 1)[1].split("###", 1)[0]
+table = (ROOT / "docs" / "spec.md").read_text().split("## 6. HTTP 契約\n", 1)[1].split("###", 1)[0]
 rows = re.findall(r"^\| ([A-Z]+) (/\S+) \| (\S+) \| [^|]+ \| (\d{3})", table, re.M)
 expected = {(m.lower(), p): (permission, code) for m, p, permission, code in rows}
 expected["get", "/ready"] = ("公開", "200")

@@ -17,18 +17,18 @@ Latch 是使用 Axum 與 PostgreSQL 的帳號與角色權限 API。提供 Sessio
 
 ### 匯出與核對契約
 
-[版控快照](docs/openapi.json) 可直接匯入 API 工具。它涵蓋 16 個業務操作及 `GET /ready`。依[契約規格](docs/spec.md#openapi-31-契約)修改 HTTP DTO 或操作後，從專案根目錄執行下列指令。匯出不需設定環境變數或啟動 PostgreSQL。相依套件已快取時可加 `--offline`。
+前後端共用 [contracts/openapi.json](contracts/openapi.json)。前端可直接用這份快照產生型別或 API 用戶端，無需啟動後端。它涵蓋 16 個業務操作及 `GET /ready`。依[契約規格](docs/spec.md#openapi-31-契約)修改 HTTP DTO 或操作後，從專案根目錄執行下列指令。匯出不需設定環境變數或啟動 PostgreSQL。相依套件已快取時可加 `--offline`。
 
 ```bash
-cargo run --locked --example export_openapi > docs/openapi.json
-git diff -- docs/openapi.json
+cargo run --locked --example export_openapi > contracts/openapi.json
+git diff -- contracts/openapi.json
 ```
 
 若只需驗證，可在 Python 虛擬環境內執行下列檢查。以下 Bash 指令會保留現有快照，匯出失敗或內容不同都會回傳非零狀態。
 
 ```bash
 set -o pipefail
-cargo run --locked --example export_openapi | cmp - docs/openapi.json
+cargo run --locked --example export_openapi | cmp - contracts/openapi.json
 python3 -m pip install openapi-spec-validator==0.7.2
 python3 scripts/check_openapi.py
 ```

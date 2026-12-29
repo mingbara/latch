@@ -264,7 +264,10 @@ async fn development_serves_identical_snapshot_and_interactive_ui() -> TestResul
             assert!(script.contains("validatorUrl: null") && script.contains("same-origin"));
 
             check_auth_contract(&server, &contract)?;
-            let expected = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/openapi.json"))?;
+            let expected = fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/contracts/openapi.json"
+            ))?;
             assert!(
                 document.body == expected,
                 "served OpenAPI JSON drifted from its snapshot"

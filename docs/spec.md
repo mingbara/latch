@@ -260,7 +260,7 @@ CurrentUser 不實作從客戶端輸入反序列化的功能，不含憑證、�
 - 以 `apiKey`、`in: cookie` 描述 `latch_session`，逐一標示需要登入的操作。註冊、登入與就緒探測公開，登出接受無 Session 的請求。說明登入設定與登出清除 Cookie 的 `Set-Cookie` 行為，以及改密碼清除 Cookie 的行為。列出每個 RBAC 操作所需的權限代碼與管理寫入另需內建 Admin 的限制。
 - 所有 POST、PUT、PATCH、DELETE 說明第 5 節的 `Origin` 限制並宣告必填 `X-CSRF-Protection` 標頭，其值為 `1`。對應實際回應宣告共用 `error.code`、`error.message` JSON 結構、穩定錯誤代碼範例、413 等適用限制，以及 429 的 `Retry-After`。說明請求追蹤與業務回應 `Cache-Control: no-store`。範例使用虛構資料，不含真實憑證或內部欄位。
 - `APP_ENV=development` 時掛載 `/swagger-ui/` 與 `/api-docs/openapi.json`。Swagger UI 的 Try it out 使用同源相對 URL，瀏覽器管理 HttpOnly Cookie 與 `Origin`，互動請求帶固定 CSRF 標頭並接受現有驗證、授權及限流。預設與明確 `APP_ENV=production` 均不掛載文件路由，兩個入口、別名及 UI 靜態資源皆回現有 404。文件路由不列入 API 操作。
-- 提交可重現的契約快照 `docs/openapi.json`。在相依套件可用的環境中，以 `cargo run --locked --example export_openapi > docs/openapi.json` 離線產生，不需啟動伺服器、連接資料庫或取得部署設定。維護 HTTP 契約時同步重新產生快照。
+- 提交可重現的契約快照 `contracts/openapi.json`。在相依套件可用的環境中，以 `cargo run --locked --example export_openapi > contracts/openapi.json` 離線產生，不需啟動伺服器、連接資料庫或取得部署設定。維護 HTTP 契約時同步重新產生快照。
 
 ## 7. 本地實作順序
 

@@ -4,7 +4,7 @@
 
 ## 已完成
 
-- 階段 6 已提供 [OpenAPI 3.1 快照](openapi.json)、離線匯出、開發環境 Swagger UI 及 CI 契約比對。操作方式見 [README](../README.md#openapi-與-swagger-ui)。
+- 階段 6 已提供 [OpenAPI 3.1 快照](../contracts/openapi.json)、離線匯出、開發環境 Swagger UI 及 CI 契約比對。操作方式見 [README](../README.md#openapi-與-swagger-ui)。
 
 - 總審查修正涵蓋可信代理與限流、空內容契約、背景日誌、Session 過期索引與分批清理、交易及 Session 計時。角色替換在進入 port 前正規化，管理操作共用權限對照，登入與改密碼可注入失敗的密碼工作。部署設定見 [README](../README.md#反向代理與登入限流)。
 
@@ -65,6 +65,7 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+- 2026-12-29　為前端整合將共用 OpenAPI 快照移至 `contracts/openapi.json`，保留開發環境的 `/api-docs/openapi.json` 網址。
 
 - 2026-12-29　階段 6 產生器與路由已整合。初次驗證發現 untagged enum 未繼承拒絕未知欄位的設定、角色 PATCH 的最少欄位數被產生成上限，以及分頁參數誤標必填。以 `strict_object` 和明確的分頁參數註解修正，加入正反例檢查。序列化前排序鍵值以固定擴充欄位的順序。
 - 2026-12-29　**架構審查**　依規格第 2、5、6、7 節從 `app::serve`、匯出範例及 HTTP 路由追至 DTO、錯誤與回應。
@@ -154,6 +155,7 @@
 2. 在部署環境用 release 版本及實際 HTTPS 代理重測登入、讀取、管理混合負載。以固定到達率比較基準與五倍流量，收集 CPU、記憶體、雜湊名額、連線池和 Admin 鎖等待。依實測調整 HASH_CONCURRENCY 與限流，保留 Argon2id 強度。
 
 ## 驗證結果
+- 2026-12-29　共用快照搬遷後，`cargo fmt --all -- --check`、`cargo run --locked --offline --example export_openapi | cmp - contracts/openapi.json`、`python3 scripts/check_openapi.py`（17 個操作）、專用 PostgreSQL 的 `cargo test --locked --offline --test openapi`（2 項）與 `git diff --check` 通過。架構審查確認 CI、Docker 測試映像與整合測試共用相同檔案，HTTP 路由和資料庫邊界保持不變。
 - 2026-12-29　`docker build --target tests .` 以 Rust 1.94 完成所有測試目標的編譯與映像建置。測試執行使用本機 Nix 工具鏈。已停止臨時伺服器，`pg_ctl -D /tmp/latch-six.ZzTdk6Zs/pg stop -m fast` 成功關閉專用叢集。
 - 2026-12-29　階段 6 本機驗收通過。Nix 開發環境執行 `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets --all-features -- -D warnings`、`cargo clippy --locked --lib --bins -- -D clippy::missing_docs_in_private_items`、`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58471/latch_test cargo test --locked --all-targets`（91 項）、`cargo test --locked --doc`（1 項）及 `RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --locked --no-deps --document-private-items` 均通過。已新增 GitHub Actions 工作流程，遠端執行結果待推送後確認。
 
