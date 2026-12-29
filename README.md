@@ -1,8 +1,10 @@
 # Latch
 
-Latch 是使用 Axum 與 PostgreSQL 的帳號與角色權限 API。提供 Session 登入、[第一位管理員初始化](#第一位管理員)、角色與權限管理、帳號啟停及 `GET /ready`。完整端點見[實作規格第 6 節](docs/spec.md#6-http-契約)。
+Latch 是使用 Axum 與 PostgreSQL 的帳號與角色權限 API。提供 Session 登入、[第一位管理員初始化](#第一位管理員)、角色與權限管理、帳號啟停及 `GET /ready`。完整端點見[實作規格第 6 節](docs/backend/spec.md#6-http-契約)。
 
-開發流程與接續工作記錄在專案指引與交接文件。[開發指引](AGENTS.md)、[開發交接](docs/development.md)
+後端位於 `backend/`，`frontend/` 已建立前端目錄結構。共用 OpenAPI 快照、驗證腳本和 Compose 設定位於專案根目錄的 `contracts/`、`scripts/` 和 `compose.yaml`。
+
+開發流程與接續工作記錄在專案指引與交接文件。[開發指引](AGENTS.md)、[後端開發交接](docs/backend/development.md)
 
 ## OpenAPI 與 Swagger UI
 
@@ -17,10 +19,10 @@ Latch 是使用 Axum 與 PostgreSQL 的帳號與角色權限 API。提供 Sessio
 
 ### 匯出與核對契約
 
-前後端共用 [contracts/openapi.json](contracts/openapi.json)。前端可直接用這份快照產生型別或 API 用戶端，無需啟動後端。它涵蓋 16 個業務操作及 `GET /ready`。依[契約規格](docs/spec.md#openapi-31-契約)修改 HTTP DTO 或操作後，從專案根目錄執行下列指令。匯出不需設定環境變數或啟動 PostgreSQL。相依套件已快取時可加 `--offline`。
+前後端共用 [contracts/openapi.json](contracts/openapi.json)。前端可直接用這份快照產生型別或 API 用戶端，無需啟動後端。它涵蓋 16 個業務操作及 `GET /ready`。依[契約規格](docs/backend/spec.md#openapi-31-契約)修改 HTTP DTO 或操作後，從專案根目錄執行下列指令。匯出不需設定環境變數或啟動 PostgreSQL。相依套件已快取時可加 `--offline`。
 
 ```bash
-cargo run --locked --example export_openapi > contracts/openapi.json
+(cd backend && cargo run --locked --example export_openapi) > contracts/openapi.json
 git diff -- contracts/openapi.json
 ```
 
@@ -28,7 +30,7 @@ git diff -- contracts/openapi.json
 
 ```bash
 set -o pipefail
-cargo run --locked --example export_openapi | cmp - contracts/openapi.json
+(cd backend && cargo run --locked --example export_openapi) | cmp - contracts/openapi.json
 python3 -m pip install openapi-spec-validator==0.7.2
 python3 scripts/check_openapi.py
 ```
@@ -37,18 +39,19 @@ python3 scripts/check_openapi.py
 
 ## 閱讀英文 Rustdoc
 
-在專案根目錄執行下列指令。產生文件不需要啟動 PostgreSQL。NixOS 使用者可先執行 `nix develop`。
+從專案根目錄開始。產生文件不需要啟動 PostgreSQL。NixOS 使用者可先在根目錄執行 `nix develop .#backend`。
 
 ```bash
+cd backend
 cargo doc --no-deps --document-private-items --open
 ```
 
-瀏覽器會開啟 `target/doc/latch/index.html`。`--document-private-items` 會把內部模組一起列出。從首頁的 **Following a registration** 開始，依序搜尋下列項目。點選 **Source** 可對照實作。
+瀏覽器會開啟 `backend/target/doc/latch/index.html`。`--document-private-items` 會把內部模組一起列出。從首頁的 **Following a registration** 開始，依序搜尋下列項目。點選 **Source** 可對照實作。
 
 | 想了解的問題 | Rustdoc 閱讀順序 |
 |---|---|
-| 伺服器如何接收第一個請求？ | 從 [app::serve](src/app.rs) 看依賴組裝，再看 [路由與權限](src/app/router.rs) 和 [啟動與關閉](src/app/server.rs) |
-| 請求逾時和快取標頭在哪裡處理？ | [請求中介層](src/app/middleware.rs) 設定期限與回應標頭，Handler 透過 [RequestDeadline](src/request.rs) 取得同一個期限 |
+| 伺服器如何接收第一個請求？ | 從 [app::serve](backend/src/app.rs) 看依賴組裝，再看 [路由與權限](backend/src/app/router.rs) 和 [啟動與關閉](backend/src/app/server.rs) |
+| 請求逾時和快取標頭在哪裡處理？ | [請求中介層](backend/src/app/middleware.rs) 設定期限與回應標頭，Handler 透過 [RequestDeadline](backend/src/request.rs) 取得同一個期限 |
 | 請求如何變成合法的註冊資料？ | `auth::http::register` → `RegistrationRequest` → `Registration::new` → `auth::policy` |
 | 誰負責雜湊密碼和寫入帳號？ | `auth::service::register` → `PasswordHasher` → `RegistrationStore` |
 | 帳號和角色如何一起提交？ | `PgAuth::register_once` → `users::postgres::insert` → `roles::postgres::assign_default_role` |
@@ -150,6 +153,8 @@ rm -f "$jar"
 
 ## 執行測試
 
+從專案根目錄執行下列指令。
+
 ```bash
 docker compose --profile test run --rm --build tests
 docker compose --profile test stop test-db
@@ -159,14 +164,15 @@ docker compose --profile test stop test-db
 
 ## 在主機上執行 Cargo
 
-需安裝 Rust 1.94 或更新版本。在 NixOS 上，從專案根目錄執行 `nix develop` 進入開發環境。先準備環境變數和資料庫：
+需安裝 Rust 1.94 或更新版本。在 NixOS 上，從專案根目錄執行 `nix develop .#backend`。預設的 `nix develop` 也會載入同一套開發工具。進入開發環境後，從根目錄開始準備環境變數和資料庫。
 
 ```bash
-test -f .env || cp .env.example .env
+test -f backend/.env || cp backend/.env.example backend/.env
 set -a
-. ./.env
+. ./backend/.env
 set +a
 docker compose --profile test up -d --wait db test-db
+cd backend
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets
@@ -179,7 +185,7 @@ cargo run --locked --bin server
 
 `APP_ENV=development` 時，啟動會先套用內嵌的 SQLx migration，再由 `tower-sessions-sqlx-store` 初始化 Session 表。首次執行建立 User、Admin 與八個權限，重啟保留既有資料。若使用自行管理的 PostgreSQL，先用 `createdb latch` 建立專用開發庫，並依本機帳號調整 `DATABASE_URL`。
 
-部署時由具備建表權限的帳號設定 `DATABASE_URL` 並執行下列命令。命令完成後即退出。
+部署時由具備建表權限的帳號設定 `DATABASE_URL`，在 `backend/` 執行下列命令。命令完成後即退出。
 
 ```bash
 cargo run --locked --bin server -- --migrate
@@ -187,7 +193,7 @@ cargo run --locked --bin server -- --migrate
 
 此次升級也要執行上述命令。它在 Session 表建立後補上 `tower_sessions.latch_session_expiry_idx`，供過期清理使用。已有大量 Session 時，請在維護時段執行，或先由資料表擁有者在交易外執行 `CREATE INDEX CONCURRENTLY IF NOT EXISTS latch_session_expiry_idx ON tower_sessions.session (expiry_date)`，避免長時間阻擋 Session 寫入。
 
-若需要單獨操作業務 migration，可安裝相同版本的 SQLx CLI。下列指令只處理業務表，仍須執行上述初始化命令建立 Session 表。
+若需要單獨操作業務 migration，可安裝相同版本的 SQLx CLI，在 `backend/` 執行下列指令。這只處理業務表，仍須執行上述初始化命令建立 Session 表。
 
 ```bash
 cargo install sqlx-cli --version 0.8.6 --locked --no-default-features --features postgres,rustls
@@ -204,7 +210,7 @@ cargo sqlx migrate run
 
 ## 第一位管理員
 
-先註冊普通帳號，核對本人註冊回應的 `id`。系統尚未驗證信箱所有權，請勿只憑信箱決定提升對象。確認本機 `DATABASE_URL` 指向已初始化的目標資料庫，且連線帳號可以鎖定角色與使用者並寫入 `user_roles`，再執行下列指令。
+先註冊普通帳號，核對本人註冊回應的 `id`。系統尚未驗證信箱所有權，請勿只憑信箱決定提升對象。確認本機 `DATABASE_URL` 指向已初始化的目標資料庫，且連線帳號可以鎖定角色與使用者並寫入 `user_roles`，再於 `backend/` 執行下列指令。
 
 ```bash
 read -r -p '已核對的使用者 UUID：' user_id

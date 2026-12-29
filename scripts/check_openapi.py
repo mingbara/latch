@@ -1,4 +1,4 @@
-"""Check the generated contract against the HTTP table in docs/spec.md."""
+"""Check the generated contract against the HTTP table in docs/backend/spec.md."""
 
 import json
 import re
@@ -140,7 +140,7 @@ cookie, = [name for name, scheme in document["components"]["securitySchemes"].it
            if scheme.get("type") == "apiKey" and scheme.get("in") == "cookie"
            and scheme.get("name") == "latch_session"]
 
-table = (ROOT / "docs" / "spec.md").read_text().split("## 6. HTTP 契約\n", 1)[1].split("###", 1)[0]
+table = (ROOT / "docs" / "backend" / "spec.md").read_text().split("## 6. HTTP 契約\n", 1)[1].split("###", 1)[0]
 rows = re.findall(r"^\| ([A-Z]+) (/\S+) \| (\S+) \| [^|]+ \| (\d{3})", table, re.M)
 expected = {(m.lower(), p): (permission, code) for m, p, permission, code in rows}
 expected["get", "/ready"] = ("公開", "200")

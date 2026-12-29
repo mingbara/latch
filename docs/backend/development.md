@@ -1,24 +1,26 @@
 # Latch 開發交接
 
-規格與驗收依 [docs/spec.md](spec.md)。本文件記錄實際進度，接手時先核對「下一步」及「驗證結果」。
+規格與驗收依 [docs/backend/spec.md](spec.md)。本文件記錄實際進度，接手時先核對「下一步」及「驗證結果」。
 
 ## 已完成
 
-- 階段 6 已提供 [OpenAPI 3.1 快照](../contracts/openapi.json)、離線匯出、開發環境 Swagger UI 及 CI 契約比對。操作方式見 [README](../README.md#openapi-與-swagger-ui)。
+- 目錄拆分後，從根目錄執行 Compose、`nix develop .#backend` 與 Python 契約檢查。Cargo 指令在 `backend/` 執行。預設 `nix develop` 也提供相同工具。
 
-- 總審查修正涵蓋可信代理與限流、空內容契約、背景日誌、Session 過期索引與分批清理、交易及 Session 計時。角色替換在進入 port 前正規化，管理操作共用權限對照，登入與改密碼可注入失敗的密碼工作。部署設定見 [README](../README.md#反向代理與登入限流)。
+- 階段 6 已提供 [OpenAPI 3.1 快照](../../contracts/openapi.json)、離線匯出、開發環境 Swagger UI 及 CI 契約比對。操作方式見 [README](../../README.md#openapi-與-swagger-ui)。
 
-- 拆分 [app 組裝入口](../src/app.rs)，保留 `serve`、`router`、`migrate`、`bootstrap_admin` 與公開錯誤型別。各檔責任見[規格第 2 節](spec.md#2-程式邊界)。
+- 總審查修正涵蓋可信代理與限流、空內容契約、背景日誌、Session 過期索引與分批清理、交易及 Session 計時。角色替換在進入 port 前正規化，管理操作共用權限對照，登入與改密碼可注入失敗的密碼工作。部署設定見 [README](../../README.md#反向代理與登入限流)。
 
-- 總審查 P1-02、P2-02 已補上十個業務讀取的分段計時與錯誤分類，以及密碼工作並行量。排查方式見 [README](../README.md#用請求識別碼排查延遲)。
+- 拆分 [app 組裝入口](../../backend/src/app.rs)，保留 `serve`、`router`、`migrate`、`bootstrap_admin` 與公開錯誤型別。各檔責任見[規格第 2 節](spec.md#2-程式邊界)。
 
-- 階段 5 已實作六個管理寫入端點。包含角色建立、修改、刪除、權限完整替換、使用者角色完整替換及帳號啟停。操作範例見 [README](../README.md#授予與撤回讀取權限)。
+- 總審查 P1-02、P2-02 已補上十個業務讀取的分段計時與錯誤分類，以及密碼工作並行量。排查方式見 [README](../../README.md#用請求識別碼排查延遲)。
 
-- 階段 4 已提供本機 `bootstrap-admin`、使用者詳情、角色列表與詳情及權限目錄。五個受保護讀取端點沿用同一份有效 Session 即時判斷授權。操作步驟見 [README](../README.md#第一位管理員)。
+- 階段 5 已實作六個管理寫入端點。包含角色建立、修改、刪除、權限完整替換、使用者角色完整替換及帳號啟停。操作範例見 [README](../../README.md#授予與撤回讀取權限)。
+
+- 階段 4 已提供本機 `bootstrap-admin`、使用者詳情、角色列表與詳情及權限目錄。五個受保護讀取端點沿用同一份有效 Session 即時判斷授權。操作步驟見 [README](../../README.md#第一位管理員)。
 
 - 階段 3 已整合登入、登出、Me、改密碼、Session 續期與清理、Origin 與 CSRF 防護、限流及 no-store。GET /users 已按 users.read 即時檢查權限，並回傳分頁的公開欄位。
 
-- 已補齊公開與私有項目的英文 rustdoc。[README 閱讀指南](../README.md#閱讀英文-rustdoc)從註冊範例說明如何追蹤 Model、trait、實作和錯誤轉換。
+- 已補齊公開與私有項目的英文 rustdoc。[README 閱讀指南](../../README.md#閱讀英文-rustdoc)從註冊範例說明如何追蹤 Model、trait、實作和錯誤轉換。
 
 - 註冊流程已按職責拆分 `auth/model.rs`、`dto.rs`、`error.rs` 與 `policy.rs`，User 移至 `users/model.rs`。開發指引已將架構審查納入每次 review。
 
@@ -65,6 +67,8 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+
+- 2026-12-29　開始核對目錄拆分後的建置與驗收。Compose 使用根目錄的建置內容，Cargo 在 `backend/` 執行，測試映像維持相同的後端與共用契約相對位置。
 - 2026-12-29　為前端整合將共用 OpenAPI 快照移至 `contracts/openapi.json`，保留開發環境的 `/api-docs/openapi.json` 網址。
 
 - 2026-12-29　階段 6 產生器與路由已整合。初次驗證發現 untagged enum 未繼承拒絕未知欄位的設定、角色 PATCH 的最少欄位數被產生成上限，以及分頁參數誤標必填。以 `strict_object` 和明確的分頁參數註解修正，加入正反例檢查。序列化前排序鍵值以固定擴充欄位的順序。
@@ -93,7 +97,7 @@
 
 - 2026-12-29　開始總審查後的修正。按規格第 2、5、6、7 節分工處理 HTTP 與日誌、核心依賴及 Session 維運。保留既有 Nix 暫存變更與未追蹤的舊審查報告。沙箱無法寫入 Nix 快取，改用 Nix store 的 Rust 1.100.1 和 PostgreSQL 17.12。基線 `cargo check --locked` 通過。以 `initdb -D "$D/data" --auth=trust --locale=C --encoding=UTF8` 初始化本次臨時叢集，核准後以 `pg_ctl -D "$D/data" -l "$D/server.log" -o "-k $D -h 127.0.0.1 -p 58746" start` 和 `createdb latch_test` 建立隔離控制庫。
 
-- 2026-12-29　**架構審查**　已將六項必查問題寫入 [AGENTS.md](../AGENTS.md#模組設計與架構審查) 和[規格第 7 節](spec.md#每次變更的架構審查)。以 HTTP 反向依賴 app 及快取路徑重複維護為例，要求後續審查逐項提供依據。僅變更文件，未改動執行流程或資料邊界。`git diff --check` 通過，另用 `sed` 和 `grep -Fq` 確認兩份文件的六項名稱、原四項檢查及章節連結。
+- 2026-12-29　**架構審查**　已將六項必查問題寫入 [AGENTS.md](../../backend/AGENTS.md#模組設計與架構審查) 和[規格第 7 節](spec.md#每次變更的架構審查)。以 HTTP 反向依賴 app 及快取路徑重複維護為例，要求後續審查逐項提供依據。僅變更文件，未改動執行流程或資料邊界。`git diff --check` 通過，另用 `sed` 和 `grep -Fq` 確認兩份文件的六項名稱、原四項檢查及章節連結。
 
 - 2026-12-29　開始將 app 拆分時發現的審查缺口納入開發指引與規格第 7 節，涵蓋組裝層及本次差異以外的相關程式碼。
 
@@ -147,6 +151,8 @@
 
 ## 下一步
 
+推送後確認 GitHub Actions 在 `backend/` 執行 Rust 檢查，並從根目錄執行 `python scripts/check_openapi.py`。
+
 修改 HTTP 契約時，先更新[規格表](spec.md#6-http-契約)與 DTO、操作宣告及測試，依 README 重新匯出，審查快照差異後一起提交。升級 utoipa 時重查嚴格物件及 PATCH 欄位限制。
 
 既有上線前驗證仍需執行。
@@ -155,6 +161,23 @@
 2. 在部署環境用 release 版本及實際 HTTPS 代理重測登入、讀取、管理混合負載。以固定到達率比較基準與五倍流量，收集 CPU、記憶體、雜湊名額、連線池和 Admin 鎖等待。依實測調整 HASH_CONCURRENCY 與限流，保留 Argon2id 強度。
 
 ## 驗證結果
+
+### 2026-12-29 目錄拆分
+
+- `docker compose --profile test config --quiet`、`nix develop .#backend` 內的 `cargo metadata --locked --offline --no-deps --format-version 1`、`git check-ignore` 環境檔與建置產物檢查通過。相對文件連結均可解析。
+- 在 `backend/` 執行 `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo clippy --locked --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo test --locked --doc`（1 項）及 `RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --locked --no-deps --document-private-items` 通過。
+- `cargo run --locked --offline --example export_openapi | cmp - ../contracts/openapi.json` 逐位元組一致。根目錄的 `python scripts/check_openapi.py` 搭配 openapi-spec-validator 0.7.2 通過 17 個操作。
+- `TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58691/latch_test cargo test --locked --all-targets` 在專用 PostgreSQL 17 通過 91 項，驗收後已停止臨時叢集。
+- `docker compose -p latch-layout-check --profile test build app tests` 成功。主機 5433 已占用，僅驗收時以 `ports: !reset []` 取消 test-db 對外映射，執行 `docker compose -f compose.yaml -f - -p latch-layout-check --profile test run --rm -T tests cargo test --locked --offline --test openapi` 通過 2 項，已用 `docker compose -p latch-layout-check --profile test down` 清理。
+
+#### 架構審查
+
+- **單一職責與累積複雜度**　Compose 選擇建置目標，`backend/Dockerfile` 保留原有分階段建置。CI 設定 Cargo 預設目錄，只有 Python 步驟切回根目錄，無須在各指令重複切換。
+- **依賴方向與重複知識**　`backend/examples/export_openapi.rs` 與 `backend/src/app/swagger.rs` 共用 `app::openapi_json`。修正拆分後 `backend/tests/openapi.rs:269` 找不到快照及 `scripts/check_openapi.py:143` 找不到規格表的問題。測試與 CI 讀取同一份快照，服務執行時不依賴儲存庫檔案。
+- **變更成本與全局架構**　新增端點沿用既有匯出和 HTTP 比對。若新增建置輸入目錄，需同步更新 Dockerfile 和根目錄的 `.dockerignore`。測試資料庫仍獨立，序列化錯誤仍由 CLI 回傳或由 HTTP 映射為內部錯誤。資料擁有權、交易、前端契約與權限均未變更。
+
+### 先前驗證紀錄
+
 - 2026-12-29　共用快照搬遷後，`cargo fmt --all -- --check`、`cargo run --locked --offline --example export_openapi | cmp - contracts/openapi.json`、`python3 scripts/check_openapi.py`（17 個操作）、專用 PostgreSQL 的 `cargo test --locked --offline --test openapi`（2 項）與 `git diff --check` 通過。架構審查確認 CI、Docker 測試映像與整合測試共用相同檔案，HTTP 路由和資料庫邊界保持不變。
 - 2026-12-29　`docker build --target tests .` 以 Rust 1.94 完成所有測試目標的編譯與映像建置。測試執行使用本機 Nix 工具鏈。已停止臨時伺服器，`pg_ctl -D /tmp/latch-six.ZzTdk6Zs/pg stop -m fast` 成功關閉專用叢集。
 - 2026-12-29　階段 6 本機驗收通過。Nix 開發環境執行 `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets --all-features -- -D warnings`、`cargo clippy --locked --lib --bins -- -D clippy::missing_docs_in_private_items`、`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58471/latch_test cargo test --locked --all-targets`（91 項）、`cargo test --locked --doc`（1 項）及 `RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --locked --no-deps --document-private-items` 均通過。已新增 GitHub Actions 工作流程，遠端執行結果待推送後確認。

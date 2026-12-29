@@ -4,6 +4,8 @@
 
 **第一個可驗收成果**　使用者註冊、登入後能取得自己的資料。管理員授予讀取使用者的權限後，該使用者可查詢列表。管理員撤回權限後，同一個瀏覽器下一次請求收到 403。登出後再使用舊 Cookie 會收到 401。
 
+後端原始碼、migration 與測試路徑以 `backend/` 為基準。本文的 Cargo 指令皆從 `backend/` 執行。
+
 ## 1. 範圍與預設決策
 
 單一 Rust 專案、單一 Axum JSON API、單一 PostgreSQL。預設瀏覽器與 API 同源，開發時前端可用反向代理。前端畫面不在這次交付範圍。若已有專案，沿用既有 crate 名稱、工具鏈、目錄慣例與 migration 歷史，先確認依賴相容性。
@@ -260,7 +262,7 @@ CurrentUser 不實作從客戶端輸入反序列化的功能，不含憑證、�
 - 以 `apiKey`、`in: cookie` 描述 `latch_session`，逐一標示需要登入的操作。註冊、登入與就緒探測公開，登出接受無 Session 的請求。說明登入設定與登出清除 Cookie 的 `Set-Cookie` 行為，以及改密碼清除 Cookie 的行為。列出每個 RBAC 操作所需的權限代碼與管理寫入另需內建 Admin 的限制。
 - 所有 POST、PUT、PATCH、DELETE 說明第 5 節的 `Origin` 限制並宣告必填 `X-CSRF-Protection` 標頭，其值為 `1`。對應實際回應宣告共用 `error.code`、`error.message` JSON 結構、穩定錯誤代碼範例、413 等適用限制，以及 429 的 `Retry-After`。說明請求追蹤與業務回應 `Cache-Control: no-store`。範例使用虛構資料，不含真實憑證或內部欄位。
 - `APP_ENV=development` 時掛載 `/swagger-ui/` 與 `/api-docs/openapi.json`。Swagger UI 的 Try it out 使用同源相對 URL，瀏覽器管理 HttpOnly Cookie 與 `Origin`，互動請求帶固定 CSRF 標頭並接受現有驗證、授權及限流。預設與明確 `APP_ENV=production` 均不掛載文件路由，兩個入口、別名及 UI 靜態資源皆回現有 404。文件路由不列入 API 操作。
-- 提交可重現的契約快照 `contracts/openapi.json`。在相依套件可用的環境中，以 `cargo run --locked --example export_openapi > contracts/openapi.json` 離線產生，不需啟動伺服器、連接資料庫或取得部署設定。維護 HTTP 契約時同步重新產生快照。
+- 提交可重現的契約快照 [contracts/openapi.json](../../contracts/openapi.json)。在相依套件可用的環境中，以 `cargo run --locked --example export_openapi > ../contracts/openapi.json` 離線產生，不需啟動伺服器、連接資料庫或取得部署設定。維護 HTTP 契約時同步重新產生快照。
 
 ## 7. 本地實作順序
 
@@ -277,7 +279,7 @@ CurrentUser 不實作從客戶端輸入反序列化的功能，不含憑證、�
 
 ### 設定與品質檢查
 
-提供 .env.example，至少記錄 DATABASE_URL、TEST_DATABASE_URL、APP_ORIGIN、BIND_ADDR、COOKIE_SECURE、APP_ENV。預設只監聽 127.0.0.1:3000。測試不得回退到正式或開發資料庫。實際 .env 不進版控。README 說明如何建立資料庫、安裝相容的 SQLx CLI、初始化 Session 表、啟動 API 與提升管理員。
+提供 [backend/.env.example](../../backend/.env.example)，至少記錄 DATABASE_URL、TEST_DATABASE_URL、APP_ORIGIN、BIND_ADDR、COOKIE_SECURE、APP_ENV。預設只監聽 127.0.0.1:3000。測試不得回退到正式或開發資料庫。實際 .env 不進版控。README 說明如何建立資料庫、安裝相容的 SQLx CLI、初始化 Session 表、啟動 API 與提升管理員。
 
 ```bash
 # 先載入本地環境變數，並確認 DATABASE_URL 指向專用開發庫
@@ -291,7 +293,7 @@ RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --no-deps --document-privat
 cargo run --bin server
 ```
 
-Rustdoc 使用英文。Clippy 檢查函式庫與執行檔的私有項目是否有文件，審查時再核對說明與實作。以 `cargo test --doc` 單獨驗證範例，產生文件時包含私有項目，並將警告與缺少公開文件視為錯誤。閱讀方式見 [README](../README.md#閱讀英文-rustdoc)。
+Rustdoc 使用英文。Clippy 檢查函式庫與執行檔的私有項目是否有文件，審查時再核對說明與實作。以 `cargo test --doc` 單獨驗證範例，產生文件時包含私有項目，並將警告與缺少公開文件視為錯誤。閱讀方式見 [README](../../README.md#閱讀英文-rustdoc)。
 
 ### 冒煙測試
 

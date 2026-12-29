@@ -266,7 +266,7 @@ async fn development_serves_identical_snapshot_and_interactive_ui() -> TestResul
             check_auth_contract(&server, &contract)?;
             let expected = fs::read(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/contracts/openapi.json"
+                "/../contracts/openapi.json"
             ))?;
             assert!(
                 document.body == expected,

@@ -21,6 +21,7 @@ services:
   app:
     build:
       context: .
+      dockerfile: backend/Dockerfile
       target: runtime
     environment:
       DATABASE_URL: postgres://latch:latch_dev@db:5432/latch
@@ -54,6 +55,7 @@ services:
     profiles: ["test"]
     build:
       context: .
+      dockerfile: backend/Dockerfile
       target: tests
     environment:
       TEST_DATABASE_URL: postgres://latch_test:latch_test@test-db:5432/latch_test
