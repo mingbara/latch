@@ -19,10 +19,10 @@ const DEFAULT_BIND_ADDR: SocketAddr =
 /// Number of simultaneous password hashes allowed by default.
 pub(crate) const DEFAULT_HASH_CONCURRENCY: usize = 2;
 
-/// Determines whether server startup may manage the database schema.
+/// Selects startup, transport, and development documentation policies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Environment {
-    /// Apply migrations at startup and permit a loopback HTTP origin.
+    /// Apply migrations at startup, mount API documentation, and permit a loopback HTTP origin.
     Development,
     /// Verify the schema at startup and require an HTTPS origin and secure cookies.
     Production,
@@ -36,7 +36,7 @@ pub struct Config {
     pub(crate) database: PgConnectOptions,
     /// Local socket address for the HTTP listener.
     pub(crate) bind_addr: SocketAddr,
-    /// Startup mode governing schema initialization and secure transport requirements.
+    /// Startup mode governing schema initialization, transport, and documentation routes.
     pub(crate) environment: Environment,
     /// Canonical browser origin used by the CSRF check.
     pub(crate) origin: String,

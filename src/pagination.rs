@@ -2,16 +2,20 @@
 
 use axum::extract::{Query, rejection::QueryRejection};
 use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
 
 use crate::{error::HttpError, query::PageWindow};
 
 /// Optional one-based pagination parameters from the URI query.
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PaginationQuery {
     /// Page number, defaulting to one.
+    #[param(value_type = i64, required = false, minimum = 1, maximum = 4294967295u32, default = 1)]
     page: Option<u32>,
     /// Number of items, defaulting to twenty.
+    #[param(value_type = u32, required = false, minimum = 1, maximum = 100, default = 20)]
     per_page: Option<u32>,
 }
 
@@ -30,15 +34,18 @@ impl TryFrom<Result<Query<PaginationQuery>, QueryRejection>> for PageWindow {
 }
 
 /// A page of directory results and its pagination metadata.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub(crate) struct PageResponse<T> {
     /// Items in ascending creation order, with ID as the tie breaker.
     items: Vec<T>,
     /// Current one-based page.
+    #[schema(format = Int64, minimum = 1, maximum = 4294967295u32)]
     page: u32,
     /// Requested page size.
+    #[schema(minimum = 1, maximum = 100)]
     per_page: u32,
     /// Number of matching items in the same snapshot.
+    #[schema(minimum = 0)]
     total: i64,
 }
 

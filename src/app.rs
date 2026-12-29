@@ -10,18 +10,37 @@ mod database;
 mod health;
 mod maintenance;
 mod middleware;
+mod openapi;
 mod router;
 mod server;
+mod swagger;
 
 pub use bootstrap::{BootstrapCommandError, bootstrap_admin};
 pub use database::migrate;
+pub use openapi::document as openapi_document;
 pub use router::router;
 pub use server::ServerError;
+
+/// Serialize the OpenAPI contract as canonical pretty-printed JSON with a final newline.
+///
+/// Serialization uses sorted object keys for reproducible output.
+///
+/// # Errors
+///
+/// Returns a serialization error if the generated document cannot be represented as JSON.
+pub fn openapi_json() -> Result<String, serde_json::Error> {
+    let mut sorted = serde_json::to_value(openapi_document())?;
+    sorted.sort_all_objects();
+    let mut json = serde_json::to_string_pretty(&sorted)?;
+    json.push('\n');
+    Ok(json)
+}
 
 /// Start serving HTTP after the configured database passes its startup checks.
 ///
 /// Development startup applies migrations, while production startup verifies
-/// the schema with read-only queries. On shutdown, the server stops accepting
+/// the schema with read-only queries. The API reference is available in
+/// development. On shutdown, the server stops accepting
 /// new connections, drains active work within a deadline, and closes the pool.
 ///
 /// # Errors
@@ -45,6 +64,7 @@ pub async fn serve(config: Config) -> Result<(), ServerError> {
         config.hash_concurrency,
         sessions.clone(),
         limits.clone(),
+        config.environment,
     );
     let result = tokio::select! {
         result = server::serve_with_pool(config.bind_addr, config.environment, &pool, http) => result,

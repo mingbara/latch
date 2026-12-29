@@ -9,7 +9,10 @@ use axum::{
 use sqlx::PgPool;
 
 use crate::{
-    auth, config::DEFAULT_HASH_CONCURRENCY, error::HttpError, extractors, permissions, roles, users,
+    auth,
+    config::{DEFAULT_HASH_CONCURRENCY, Environment},
+    error::HttpError,
+    extractors, permissions, roles, users,
 };
 
 use crate::roles::ManagementOperation;
@@ -17,6 +20,7 @@ use crate::roles::ManagementOperation;
 use super::{
     health::ready,
     middleware::{CachePolicy, trace_request},
+    swagger,
 };
 
 /// Build the HTTP router with a shared PostgreSQL pool and default hash concurrency.
@@ -24,6 +28,7 @@ use super::{
 /// Supply the canonical origin for mutations. This helper always issues Secure cookies.
 /// The server uses the transport policy from its validated configuration.
 /// The caller provides a pool whose schema is ready before accepting traffic.
+/// This helper does not mount development documentation.
 ///
 /// # Examples
 ///
@@ -48,16 +53,20 @@ pub fn router(pool: PgPool, origin: &str) -> Router {
         DEFAULT_HASH_CONCURRENCY,
         auth::Sessions::new(pool, true),
         auth::AuthLimits::new(Default::default()),
+        Environment::Production,
     )
 }
 
 /// Inject account, authorization and session adapters into the HTTP routes.
+///
+/// Mount the API reference when the server runs in development mode.
 pub(super) fn build_router(
     pool: PgPool,
     origin: &str,
     hash_concurrency: usize,
     sessions: auth::Sessions,
     limits: auth::AuthLimits,
+    environment: Environment,
 ) -> Router {
     let accounts = auth::PgAuth(pool.clone());
     let grants = permissions::PgPermissions::new(pool.clone());
@@ -157,9 +166,13 @@ pub(super) fn build_router(
             trace_request,
         ));
 
-    Router::new()
-        .route("/ready", get(ready))
-        .with_state(pool)
+    let infrastructure = Router::new().route("/ready", get(ready)).with_state(pool);
+    let infrastructure = match environment {
+        Environment::Development => infrastructure.merge(swagger::router()),
+        Environment::Production => infrastructure,
+    };
+
+    infrastructure
         .method_not_allowed_fallback(method_not_allowed)
         .fallback(|| async { HttpError::NotFound })
         .layer(middleware::from_fn_with_state(

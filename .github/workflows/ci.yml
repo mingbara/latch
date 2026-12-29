@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      TEST_DATABASE_URL: postgres://latch_test:latch_test@127.0.0.1:5432/latch_test
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: latch_test
+          POSTGRES_PASSWORD: latch_test
+          POSTGRES_DB: latch_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U latch_test -d latch_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install 1.94 --profile minimal --component rustfmt --component clippy
+      - name: Fetch locked dependencies
+        run: cargo +1.94 fetch --locked
+      - name: Check formatting
+        run: cargo +1.94 fmt --all -- --check
+      - name: Run Clippy
+        run: cargo +1.94 clippy --locked --all-targets --all-features -- -D warnings
+      - name: Run tests against dedicated PostgreSQL
+        run: cargo +1.94 test --locked --all-targets
+      - name: Check Rust documentation
+        env:
+          RUSTDOCFLAGS: -D warnings -D missing_docs
+        run: |
+          cargo +1.94 test --locked --doc
+          cargo +1.94 doc --locked --no-deps --document-private-items
+      - name: Verify OpenAPI snapshot matches offline export
+        run: |
+          snapshot="$(mktemp)"
+          trap 'rm -f "$snapshot"' EXIT
+          cargo +1.94 run --locked --offline --example export_openapi > "$snapshot"
+          cmp docs/openapi.json "$snapshot"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate OpenAPI 3.1 and Latch HTTP contract
+        run: |
+          python -m pip install openapi-spec-validator==0.7.2
+          python scripts/check_openapi.py

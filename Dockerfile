@@ -8,6 +8,8 @@ COPY build.rs ./
 
 FROM source AS tests
 COPY tests ./tests
+COPY examples ./examples
+COPY docs/openapi.json ./docs/openapi.json
 RUN cargo test --locked --all-targets --no-run
 CMD ["cargo", "test", "--locked", "--all-targets"]
 

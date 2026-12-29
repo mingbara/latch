@@ -5,7 +5,24 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde::Serialize;
+use utoipa::ToSchema;
+
+/// The shared JSON envelope for a sanitized API failure.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ErrorResponse {
+    /// Public code and message for this failure.
+    error: ErrorDetail,
+}
+
+/// Client-safe metadata about a failed request.
+#[derive(Serialize, ToSchema)]
+struct ErrorDetail {
+    /// Stable machine-readable error identifier.
+    code: &'static str,
+    /// Human-readable message without internal details.
+    message: &'static str,
+}
 
 /// API failure response with a stable code and client-safe message.
 #[derive(Clone, Copy)]
@@ -85,12 +102,9 @@ impl HttpError {
             Self::Internal => "internal_error",
         }
     }
-}
 
-/// Maps API failures to HTTP responses without exposing their internal causes.
-impl IntoResponse for HttpError {
-    /// Return the status and JSON error and attach the error for request tracing.
-    fn into_response(self) -> Response {
+    /// Return the status and sanitized body shared by the runtime and contract.
+    pub(crate) const fn response_parts(self) -> (StatusCode, ErrorResponse) {
         let (status, message) = match self {
             Self::Unauthenticated => (StatusCode::UNAUTHORIZED, "Authentication required"),
             Self::PermissionDenied => (StatusCode::FORBIDDEN, "Permission denied"),
@@ -127,8 +141,20 @@ impl IntoResponse for HttpError {
             Self::CapacityUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "Service busy"),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
         };
-        let body = Json(json!({"error": {"code": self.code(), "message": message}}));
-        let mut response = (status, body).into_response();
+        let error = ErrorDetail {
+            code: self.code(),
+            message,
+        };
+        (status, ErrorResponse { error })
+    }
+}
+
+/// Maps API failures to HTTP responses without exposing their internal causes.
+impl IntoResponse for HttpError {
+    /// Return the status and JSON error and attach the error for request tracing.
+    fn into_response(self) -> Response {
+        let (status, body) = self.response_parts();
+        let mut response = (status, Json(body)).into_response();
         if let Self::RateLimited(seconds) = self {
             response
                 .headers_mut()

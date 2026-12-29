@@ -4,6 +4,8 @@
 
 ## 已完成
 
+- 階段 6 已提供 [OpenAPI 3.1 快照](openapi.json)、離線匯出、開發環境 Swagger UI 及 CI 契約比對。操作方式見 [README](../README.md#openapi-與-swagger-ui)。
+
 - 總審查修正涵蓋可信代理與限流、空內容契約、背景日誌、Session 過期索引與分批清理、交易及 Session 計時。角色替換在進入 port 前正規化，管理操作共用權限對照，登入與改密碼可注入失敗的密碼工作。部署設定見 [README](../README.md#反向代理與登入限流)。
 
 - 拆分 [app 組裝入口](../src/app.rs)，保留 `serve`、`router`、`migrate`、`bootstrap_admin` 與公開錯誤型別。各檔責任見[規格第 2 節](spec.md#2-程式邊界)。
@@ -33,6 +35,8 @@
 
 ## 決策
 
+- 階段 6 採 `utoipa` 與 `utoipa-swagger-ui`。在 HTTP 層描述 DTO 和操作，組裝層依環境掛載文件。線上 JSON 與版控快照共用產生器，禁止手改快照。沿用既有 Session、CSRF 與 RBAC，無需調整資料庫。
+
 - 代理清單預設為空，使用明確列入的直接來源 IP 及單一 X-Real-IP。超過個別額度回 429，新鍵無可用容量回 503。登出與角色刪除共用空內容檢查。
 - stdout 由獨立執行緒消費有界佇列，滿載或輸出失敗時可能遺失事件，含管理稽核。監控 `dropped_events`，程序退出最多等待日誌 250 ms。若要求完整稽核，另行設計持久化方案。
 
@@ -61,6 +65,19 @@
 - 技能內容以鎖定的上游版本安裝到被忽略的本機目錄。版控只保留技能來源及版本，不包含上游工作流程或測試資料。
 
 ## 工作紀錄
+
+- 2026-12-29　階段 6 產生器與路由已整合。初次驗證發現 untagged enum 未繼承拒絕未知欄位的設定、角色 PATCH 的最少欄位數被產生成上限，以及分頁參數誤標必填。以 `strict_object` 和明確的分頁參數註解修正，加入正反例檢查。序列化前排序鍵值以固定擴充欄位的順序。
+- 2026-12-29　**架構審查**　依規格第 2、5、6、7 節從 `app::serve`、匯出範例及 HTTP 路由追至 DTO、錯誤與回應。
+  - **單一職責**　`src/app/openapi.rs:39` 組裝契約，`src/app/swagger.rs:24` 提供 UI 與 JSON，匯出範例只寫標準輸出。
+  - **累積複雜度**　操作宣告按功能分組。組裝層集中處理存取政策、共用回應與嚴格物件，避免每個 Handler 重複設定。
+  - **依賴方向**　ToSchema 限於 HTTP 表示型別。純規則、用例與 PostgreSQL adapter 不依賴 OpenAPI。
+  - **重複知識**　沿用 Cookie 名稱、管理權限對照與 `src/error.rs:107` 的回應映射。方法與路徑仍分別宣告於 Axum 和契約，透過規格表比對和 HTTP 測試防止偏離。
+  - **變更成本**　線上與離線共用排序輸出。升級衍生巨集時需核對 `src/app/openapi/requests.rs:17` 的單一變體假設。整合測試 `tests/openapi.rs:54` 從啟動日誌讀取動態連接埠，變更日誌格式時需同步核對。
+  - **全局架構**　`src/app/router.rs:63` 僅在開發環境合併文件路由，未改變身分、授權、資料擁有權、交易責任與錯誤語意。正式模式及預設模式均已驗證文件不可存取。
+- 2026-12-29　`nix develop --offline -c cargo build --lib` 完成依賴建置，鎖定 utoipa 5.5.0 與 utoipa-swagger-ui 9.0.2（vendored）。已啟動專用 PostgreSQL 17，整合測試控制庫為 latch_test，瀏覽器驗收另用 latch_browser_test。
+- 2026-12-29　階段 6 實作開工。先核對工具鏈與依賴，再整合 DTO、契約、文件路由、CI 及瀏覽器驗收。
+
+- 2026-12-29　階段 6 需求定義開工。核對規格、交接、Cargo.toml、兩份 migration、路由及環境設定。此輪只更新文件，保留既有 Nix 與審查檔案變更。
 
 - 2026-12-29　**架構審查**　依規格第 2、5、6、7 節複核本次修正。
   - **單一職責**　`src/bin/support/mod.rs` 負責有界輸出，`src/app/maintenance.rs:41` 管理清理預算，`src/auth/session.rs:178` 保留 Session SQL。兩個命令在 Tokio 結束後限時排空，管理命令成功訊息有保留位置。
@@ -129,10 +146,21 @@
 
 ## 下一步
 
+修改 HTTP 契約時，先更新[規格表](spec.md#6-http-契約)與 DTO、操作宣告及測試，依 README 重新匯出，審查快照差異後一起提交。升級 utoipa 時重查嚴格物件及 PATCH 欄位限制。
+
+既有上線前驗證仍需執行。
+
 1. 依 README 在正式 HTTPS 代理上重做本機已通過的來源隔離、非可信連線偽造轉送標頭、429 與 Retry-After 檢查，確認 stdout 收集器可跟上流量。
 2. 在部署環境用 release 版本及實際 HTTPS 代理重測登入、讀取、管理混合負載。以固定到達率比較基準與五倍流量，收集 CPU、記憶體、雜湊名額、連線池和 Admin 鎖等待。依實測調整 HASH_CONCURRENCY 與限流，保留 Argon2id 強度。
 
 ## 驗證結果
+- 2026-12-29　`docker build --target tests .` 以 Rust 1.94 完成所有測試目標的編譯與映像建置。測試執行使用本機 Nix 工具鏈。已停止臨時伺服器，`pg_ctl -D /tmp/latch-six.ZzTdk6Zs/pg stop -m fast` 成功關閉專用叢集。
+- 2026-12-29　階段 6 本機驗收通過。Nix 開發環境執行 `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets --all-features -- -D warnings`、`cargo clippy --locked --lib --bins -- -D clippy::missing_docs_in_private_items`、`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58471/latch_test cargo test --locked --all-targets`（91 項）、`cargo test --locked --doc`（1 項）及 `RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --locked --no-deps --document-private-items` 均通過。已新增 GitHub Actions 工作流程，遠端執行結果待推送後確認。
+
+- 2026-12-29　兩次 `cargo run --locked --offline --example export_openapi` 逐位元組比對相同，`python3 scripts/check_openapi.py` 驗證 OpenAPI 3.1.0 及 17 個操作通過。開發服務回傳的 JSON 亦與快照一致。
+- 2026-12-29　以 Playwright 驅動本機 Chrome 159，使用專用 latch_browser_test 及 `http://127.0.0.1:58472/swagger-ui/`。Try it out 註冊 201、登入 200、Me 200。同源 fetch 省略 CSRF 登出回 403，UI 登出 204，再查 Me 回 401。瀏覽器自行處理 Cookie，未觀察到外部請求。
+- 2026-12-29　階段 6 文件檢查。執行 `git diff --check` 與 Python 靜態比對，8 個新增相對連結及錨點有效，第 6 節原有 16 列操作與 HEAD 相同。僅修改 Markdown，未執行 Cargo、資料庫或瀏覽器測試。
+- **架構審查**　依規格第 2、5、6 節核對 `src/app/router.rs`、`src/app/health.rs`、`src/auth/http.rs`、`src/auth/session.rs`、`src/config.rs` 及 `src/request.rs`。文件產生與路由掛載分工，集中組裝以限制複雜度，依賴留在 HTTP 層。共用產生器減少重複定義與同步成本，整體沿用授權、交易及錯誤邊界。實作後仍須驗證快照與實際路由一致，以及正式環境不暴露文件。
 
 - 2026-12-29　總審查修正後，`TEST_DATABASE_URL=postgres://mingbara@127.0.0.1:58746/latch_test cargo test --locked --all-targets` 89 項通過，含 lib 44 項、兩個執行檔各 2 項、tests 目錄 41 項。lib 含使用真實 PostgreSQL 的清理測試，驗證 2,001 筆過期資料、鎖定列、四批上限和保留有效資料。整合測試涵蓋同名錯誤索引、Admin 鎖逾時 503 與解除後 201、請求識別碼、Session 失敗分類、空內容及 CLI 輸出。
 - `cargo fmt --all -- --check`、`cargo build --locked --bins`、`cargo clippy --locked --all-targets --all-features -- -D warnings`、`cargo clippy --locked --lib --bins -- -D clippy::missing_docs_in_private_items`、`cargo test --locked --doc`（1 例）、`RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --locked --no-deps --document-private-items` 和 `git diff --check` 通過。

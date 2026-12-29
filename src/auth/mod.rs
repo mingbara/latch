@@ -6,7 +6,7 @@
 //! The [PostgreSQL adapter](postgres::PgAuth) commits the account and its
 //! default role assignment in one transaction.
 
-mod dto;
+pub(crate) mod dto;
 mod error;
 mod http;
 mod model;
@@ -17,8 +17,8 @@ mod rate_limit;
 mod service;
 mod session;
 pub(crate) use rate_limit::AuthLimits;
-pub(crate) use session::{Sessions, VerifiedSession};
+pub(crate) use session::{COOKIE_NAME, Sessions, VerifiedSession};
 
-pub(crate) use http::router;
+pub(crate) use http::{REGISTER_PATH, router};
 pub(crate) use password::PasswordHasher;
 pub(crate) use postgres::PgAuth;

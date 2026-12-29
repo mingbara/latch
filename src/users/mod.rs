@@ -1,6 +1,6 @@
 //! Account data available to application services and the authorized directory.
 
-mod dto;
+pub(crate) mod dto;
 mod http;
 mod model;
 mod policy;

@@ -32,7 +32,7 @@ pub const CATALOG: [&str; 8] = [
     PERMISSIONS_READ,
 ];
 
-mod dto;
+pub(crate) mod dto;
 mod error;
 mod http;
 mod model;

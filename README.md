@@ -4,6 +4,37 @@ Latch 是使用 Axum 與 PostgreSQL 的帳號與角色權限 API。提供 Sessio
 
 開發流程與接續工作記錄在專案指引與交接文件。[開發指引](AGENTS.md)、[開發交接](docs/development.md)
 
+## OpenAPI 與 Swagger UI
+
+啟動[本機開發服務](#用-docker-compose-啟動)後，以瀏覽器開啟 [Swagger UI](http://127.0.0.1:3000/swagger-ui/)。網址的協定、主機與連接埠必須符合 `APP_ORIGIN`。使用預設設定時請保留 `127.0.0.1`，換成 `localhost` 會造成來源檢查失敗。
+
+1. 展開 `POST /auth/register`，點選 **Try it out**，填入新的測試信箱與 15 至 128 字元的測試密碼，再按 **Execute**。成功回 201。
+2. 在 `POST /auth/login` 使用同一組資料登入，預期回 200。瀏覽器會保存 HttpOnly Cookie，無需在 **Authorize** 輸入憑證。
+3. 執行 `GET /auth/me` 查看角色及權限。新帳號呼叫 `GET /users` 應回 403。
+4. 執行 `POST /auth/logout`，保持請求內容空白。成功回 204，重試 `GET /auth/me` 應回 401。
+
+互動請求會操作目前服務的資料庫。UI 自動為寫入請求加入 `X-CSRF-Protection: 1`。若使用其他工具，請依[註冊範例](#註冊一般帳號)提供必要標頭。只有 `APP_ENV=development` 提供 UI 與 [OpenAPI JSON](http://127.0.0.1:3000/api-docs/openapi.json)。Compose 本機設定使用開發模式。伺服器未設定 `APP_ENV` 或設為 `production` 時，文件和靜態資源均回 404。
+
+### 匯出與核對契約
+
+[版控快照](docs/openapi.json) 可直接匯入 API 工具。它涵蓋 16 個業務操作及 `GET /ready`。依[契約規格](docs/spec.md#openapi-31-契約)修改 HTTP DTO 或操作後，從專案根目錄執行下列指令。匯出不需設定環境變數或啟動 PostgreSQL。相依套件已快取時可加 `--offline`。
+
+```bash
+cargo run --locked --example export_openapi > docs/openapi.json
+git diff -- docs/openapi.json
+```
+
+若只需驗證，可在 Python 虛擬環境內執行下列檢查。以下 Bash 指令會保留現有快照，匯出失敗或內容不同都會回傳非零狀態。
+
+```bash
+set -o pipefail
+cargo run --locked --example export_openapi | cmp - docs/openapi.json
+python3 -m pip install openapi-spec-validator==0.7.2
+python3 scripts/check_openapi.py
+```
+
+驗證器檢查 OpenAPI 3.1 結構、引用、操作清單、權限和回應。實際路由與環境隔離由[整合測試](#執行測試)驗證。
+
 ## 閱讀英文 Rustdoc
 
 在專案根目錄執行下列指令。產生文件不需要啟動 PostgreSQL。NixOS 使用者可先執行 `nix develop`。

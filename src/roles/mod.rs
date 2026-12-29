@@ -11,7 +11,7 @@ pub const ADMIN_ROLE_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000002");
 mod assignment;
 mod assignment_postgres;
 mod assignment_service;
-mod dto;
+pub(crate) mod dto;
 mod error;
 mod http;
 mod management;

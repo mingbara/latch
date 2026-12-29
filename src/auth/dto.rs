@@ -1,6 +1,7 @@
 //! JSON request and response types for authentication.
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use super::{error::InvalidRegistration, model::Registration};
 pub(super) use crate::users::UserResponse;
@@ -9,14 +10,23 @@ pub(super) use crate::users::UserResponse;
 ///
 /// The single untagged variant rejects positional arrays. Unknown fields such
 /// as `role_ids` are rejected before validation reaches the service.
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, untagged)]
-pub(super) enum RegistrationRequest {
+pub(crate) enum RegistrationRequest {
     /// The JSON object accepted by the registration endpoint.
     Object {
-        /// The submitted email address, before validation and normalization.
+        /// The email address, trimmed and lowercased before validation.
+        /// The trimmed ASCII address is at most 254 bytes, the local part
+        /// at most 64 bytes, and each domain label at most 63 bytes.
+        #[schema(example = "member@example.test")]
         email: String,
         /// The submitted password, including any whitespace.
+        #[schema(
+            write_only,
+            min_length = 15,
+            max_length = 128,
+            example = "fictional passphrase"
+        )]
         password: String,
     },
 }
@@ -37,28 +47,54 @@ impl TryFrom<RegistrationRequest> for Registration {
     }
 }
 
-/// The exact object required for a password change.
-#[derive(Deserialize)]
+/// The exact object used to authenticate an existing account.
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, untagged)]
-pub(super) enum PasswordRequest {
+pub(crate) enum LoginRequest {
+    /// The JSON object accepted by the login endpoint.
+    Object {
+        /// The email address, trimmed and lowercased before validation.
+        /// The trimmed ASCII address is at most 254 bytes, the local part
+        /// at most 64 bytes, and each domain label at most 63 bytes.
+        #[schema(example = "member@example.test")]
+        email: String,
+        /// The existing password, including any whitespace.
+        #[schema(write_only, example = "fictional passphrase")]
+        password: String,
+    },
+}
+
+/// The exact object required for a password change.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, untagged)]
+pub(crate) enum PasswordRequest {
     /// Both credentials retain their original whitespace.
     Object {
         /// Proof of the current credential.
+        #[schema(write_only, example = "fictional passphrase")]
         current_password: String,
         /// Proposed replacement.
+        #[schema(
+            write_only,
+            min_length = 15,
+            max_length = 128,
+            example = "new fictional passphrase"
+        )]
         new_password: String,
     },
 }
 
 /// Public account data with the current authorization projection.
-#[derive(Serialize)]
-pub(super) struct MeResponse {
+#[derive(Serialize, ToSchema)]
+pub(crate) struct MeResponse {
     /// Public account fields at the top level.
     #[serde(flatten)]
     user: UserResponse,
     /// Sorted role names.
+    #[schema(example = json!(["User"]))]
     roles: Vec<String>,
     /// Sorted effective permissions.
+    #[schema(example = json!([]))]
     permissions: Vec<String>,
 }
 
@@ -81,15 +117,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registration_json_requires_exactly_the_documented_object_fields() {
+    fn credential_json_requires_exactly_the_documented_object_fields() {
         let valid = r#"{"email":"test@example.test","password":" whitespace kept "}"#;
         assert!(serde_json::from_str::<RegistrationRequest>(valid).is_ok());
+        assert!(serde_json::from_str::<LoginRequest>(valid).is_ok());
         for invalid in [
             r#"["test@example.test"," whitespace kept "]"#,
             r#"{"email":"test@example.test","email":"other@example.test","password":" whitespace kept "}"#,
             r#"{"email":"test@example.test","password":" whitespace kept ","role_ids":[]}"#,
         ] {
             assert!(serde_json::from_str::<RegistrationRequest>(invalid).is_err());
+            assert!(serde_json::from_str::<LoginRequest>(invalid).is_err());
         }
     }
 }

@@ -20,6 +20,8 @@ tower-sessions-sqlx-store = { version = "0.15", default-features = false, featur
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 url = "2"
+utoipa = { version = "5", features = ["uuid", "time", "axum_extras"] }
+utoipa-swagger-ui = { version = "9", default-features = false, features = ["axum", "vendored"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 
 [dev-dependencies]

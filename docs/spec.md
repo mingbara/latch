@@ -1,6 +1,6 @@
-# Latch｜Axum 登入與角色權限系統實作規格 v1.2
+# Latch｜Axum 登入與角色權限系統實作規格 v1.3
 
-**實作入口**　新專案使用 Cargo package `latch`，保留 `server` 及 `bootstrap-admin` 兩個執行檔。第 2 節界定依賴方向，第 5 節規範執行行為，第 7 節列出驗收方式。既有 16 個 HTTP 契約沿用 v1.1。
+**實作入口**　新專案使用 Cargo package `latch`，保留 `server` 及 `bootstrap-admin` 兩個執行檔。第 2 節界定依賴方向，第 5 節規範執行行為，第 7 節列出驗收方式。既有 16 個業務 HTTP 契約沿用 v1.1。v1.3 新增 [OpenAPI 3.1 契約](#openapi-31-契約)。
 
 **第一個可驗收成果**　使用者註冊、登入後能取得自己的資料。管理員授予讀取使用者的權限後，該使用者可查詢列表。管理員撤回權限後，同一個瀏覽器下一次請求收到 403。登出後再使用舊 Cookie 會收到 401。
 
@@ -252,6 +252,16 @@ CurrentUser 不實作從客戶端輸入反序列化的功能，不含憑證、�
 | 409 | 唯一值衝突、角色仍使用中、管理員保護或版本衝突 |
 | 429 / 500 / 503 | 超出限流 / 未預期錯誤 / 依賴服務暫時無法使用 |
 
+### OpenAPI 3.1 契約
+
+以 `utoipa` 從 HTTP 邊界的 DTO 與操作宣告產生 OpenAPI 3.1，以 `utoipa-swagger-ui` 提供開發介面。OpenAPI 型別與註解限於 HTTP DTO、Handler 與 app 組裝層。業務型別、純規則、用例與 PostgreSQL adapter 維持既有依賴方向。匯出程式與開發文件路由共用同一個產生器。
+
+- 列出上表全部 16 個業務操作及公開的 `GET /ready`，後者回 200 `{"status":"ready"}` 或 503。每個操作有唯一 `operationId`，描述實際路徑與查詢參數、JSON 請求與回應、必填與可空欄位、限制、適用的成功與錯誤狀態，以及安全的範例。登出與刪除角色不宣告 `requestBody`，並註明非空內容回 422。204 不宣告回應內容。
+- 以 `apiKey`、`in: cookie` 描述 `latch_session`，逐一標示需要登入的操作。註冊、登入與就緒探測公開，登出接受無 Session 的請求。說明登入設定與登出清除 Cookie 的 `Set-Cookie` 行為，以及改密碼清除 Cookie 的行為。列出每個 RBAC 操作所需的權限代碼與管理寫入另需內建 Admin 的限制。
+- 所有 POST、PUT、PATCH、DELETE 說明第 5 節的 `Origin` 限制並宣告必填 `X-CSRF-Protection` 標頭，其值為 `1`。對應實際回應宣告共用 `error.code`、`error.message` JSON 結構、穩定錯誤代碼範例、413 等適用限制，以及 429 的 `Retry-After`。說明請求追蹤與業務回應 `Cache-Control: no-store`。範例使用虛構資料，不含真實憑證或內部欄位。
+- `APP_ENV=development` 時掛載 `/swagger-ui/` 與 `/api-docs/openapi.json`。Swagger UI 的 Try it out 使用同源相對 URL，瀏覽器管理 HttpOnly Cookie 與 `Origin`，互動請求帶固定 CSRF 標頭並接受現有驗證、授權及限流。預設與明確 `APP_ENV=production` 均不掛載文件路由，兩個入口、別名及 UI 靜態資源皆回現有 404。文件路由不列入 API 操作。
+- 提交可重現的契約快照 `docs/openapi.json`。在相依套件可用的環境中，以 `cargo run --locked --example export_openapi > docs/openapi.json` 離線產生，不需啟動伺服器、連接資料庫或取得部署設定。維護 HTTP 契約時同步重新產生快照。
+
 ## 7. 本地實作順序
 
 每階段完成後執行相關測試，保持可編譯。下列命令是待實作專案應提供的介面。先確認使用專用開發或測試資料庫，勿重設既有資料庫。
@@ -263,6 +273,7 @@ CurrentUser 不實作從客戶端輸入反序列化的功能，不含憑證、�
 | 3. 登入 | Cookie、Session、CurrentUser、登出、改密碼、CSRF、限流 | 完成下方冒煙測試。舊 Session ID 無效 |
 | 4. RBAC | bootstrap-admin、權限查詢、讀取 API | 普通帳號 403，管理員 200，未登入 401 |
 | 5. 管理 | 角色 CRUD、角色及權限替換、啟停 | 通過下方權限變更、越權與交易測試 |
+| 6. OpenAPI | OpenAPI 3.1 產生器、可重現的快照及限定開發的 Swagger UI | 通過下方 OpenAPI 驗收 |
 
 ### 設定與品質檢查
 
@@ -315,6 +326,12 @@ rm -f "$jar"
 - [ ] **權限防護**　公開註冊夾帶 role_ids 被拒絕。一般使用者不能自行提升。Admin 不能將管理寫入權限交給自訂角色、修改內建角色或停用自己。兩位 Admin 同時嘗試停用對方，至少保留一位啟用的 Admin。
 - [ ] **一致性**　替換集合包含不存在的 UUID 時原集合不變。刪除仍在使用中的角色回 409。並行替換不可產生混合結果。
 - [ ] **HTTP 防護**　錯誤 Origin、缺少自訂標頭、表單提交均被拒絕。涵蓋登入及登出。驗證正式 Cookie 屬性、限流及敏感欄位不出現在回應或日誌。
+
+### OpenAPI 驗收
+
+- [x] CI 以 OpenAPI 3.1 驗證文件結構及 `$ref`，核對 17 個方法與路徑組合、唯一 `operationId`、Cookie 安全宣告、權限、CSRF 和回應格式。離線重新匯出並逐位元組比對已提交快照，有漂移即失敗。
+- [x] CI 用真實專用 PostgreSQL 驗證實際路由。開發模式的 JSON 與快照一致，UI 及靜態資源可載入。預設及明確正式模式下文件入口與靜態資源均回 404，業務路由與 `/ready` 沿用既有回應。用實際 HTTP 回應核對代表性的成功、驗證、授權與錯誤編碼。
+- [x] 以開發環境的瀏覽器從 Swagger UI 完成註冊、登入、`GET /auth/me` 及登出。檢查同源 Cookie 生效，缺失 CSRF 標頭回 403，登出後再查 `GET /auth/me` 回 401。確認 UI 無須手動讀取或輸入 Session Cookie。
 
 ### 每次變更的架構審查
 

@@ -21,7 +21,7 @@ use super::{error::AuthError, postgres::PgAuth, service};
 use crate::{database::read::observe_query, error::HttpError};
 
 /// Browser credential name, shared by the issuing and clearing cookies.
-const COOKIE_NAME: &str = "latch_session";
+pub(crate) const COOKIE_NAME: &str = "latch_session";
 /// Time allowed between authenticated requests.
 const IDLE: Duration = Duration::hours(24);
 /// Time allowed after login, independent of activity.

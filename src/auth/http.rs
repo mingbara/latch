@@ -20,8 +20,7 @@ use axum::{
 
 use super::{
     AuthLimits, PgAuth, Sessions, VerifiedSession,
-    dto::{MeResponse, PasswordRequest},
-    dto::{RegistrationRequest, UserResponse},
+    dto::{LoginRequest, MeResponse, PasswordRequest, RegistrationRequest, UserResponse},
     error::AuthError,
     error::{InvalidRegistration, RegistrationError},
     model::Registration,
@@ -184,9 +183,9 @@ impl From<RegistrationError> for HttpError {
 async fn login(
     State(state): State<AuthState>,
     headers: HeaderMap,
-    json: Result<Json<RegistrationRequest>, JsonRejection>,
+    json: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let Json(RegistrationRequest::Object { email, password }) = json.map_err(json_error)?;
+    let Json(LoginRequest::Object { email, password }) = json.map_err(json_error)?;
     let email = policy::normalize_email(&email);
     if !policy::valid_email(&email) {
         return Err(HttpError::InvalidEmail);
